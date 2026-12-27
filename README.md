@@ -6,7 +6,7 @@
 - Version: v1.0.0
 - Developer: Shene Khalil
 - Geode: 6.2.0
-- Geometry Dash: 2.2091 (Android 64-bit & 32-bit, Windows)
+- Geometry Dash: 2.2091 (Android 64-bit & 32-bit)
 
 ## Install on Android (Geode Launcher)
 
@@ -52,7 +52,7 @@ Notes:
 - A new level always receives the full compiled GDC+ level, including its header.
 - GDC+ group names are numbered from 1. In **Append** mode those group IDs can overlap groups already used in the level. Use **Replace**, or give the existing objects different group IDs, if that matters.
 - Save your `.GDC` files somewhere the file picker can reach, such as Downloads.
-- Android (64-bit & 32-bit) and Windows are supported.
+- Android (64-bit & 32-bit) is supported.
 
 ## Ready-made Android build
 
@@ -64,7 +64,7 @@ Notes:
 
 1. Create a GitHub repository and upload the contents of this folder (including `.github/workflows/build.yml`).
 2. Push, or open the **Actions** tab and run **Build GD Code+**.
-3. When it finishes, open the workflow run and download the **GD Code+ (.geode files)** artifact. It contains the Windows, Android32 and Android64 builds.
+3. When it finishes, open the workflow run and download the **GD Code+ (.geode files)** artifact. It contains the Android32 and Android64 builds.
 
 The workflow uses the official [`geode-sdk/build-geode-mod`](https://github.com/geode-sdk/build-geode-mod) action, which installs the current Geode SDK. `mod.json` targets Geode 6.2.0 / GD 2.2091.
 
@@ -72,7 +72,6 @@ The workflow uses the official [`geode-sdk/build-geode-mod`](https://github.com/
 
 1. Install the [Geode CLI](https://docs.geode-sdk.org/getting-started/) and Geode SDK 6.2.0: `geode sdk install 6.2.0`, then `geode sdk install-binaries`. Geode 6.2.0 needs Clang 19 or newer; for Android that means NDK r28 or newer.
 2. From this folder run:
-   - Windows: `geode build`
    - Android 64-bit: `geode build --platform android64`
    - Android 32-bit: `geode build --platform android32`
 3. The result is `shene.gd-code-plus.geode` in the build folder.
