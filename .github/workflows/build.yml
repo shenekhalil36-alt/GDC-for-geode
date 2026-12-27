@@ -18,9 +18,6 @@ jobs:
       fail-fast: false
       matrix:
         config:
-          - name: Windows
-            os: windows-latest
-
           - name: Android32
             os: ubuntu-latest
             target: Android32
@@ -70,4 +67,5 @@ jobs:
             **GD Code+ v1.0.0** for Geometry Dash 2.2091 (Geode 6.2.0).
 
             Download `shene.gd-code-plus.geode` below and install it in Geode (on Android, move it into `/storage/emulated/0/Android/media/com.geode.launcher/game/geode/mods/` and restart Geometry Dash).
-          files: ${{ steps.build.outputs.build-output }}
+          files: ${{ steps.build.outputs.build-output }}/*.geode
+          fail_on_unmatched_files: true
