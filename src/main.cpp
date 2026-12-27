@@ -319,7 +319,12 @@ protected:
         }
         level->m_levelString = compressed;
         level->m_objectCount = countObjects(result);
+#if defined(GEODE_IS_WINDOWS) || defined(GEODE_IS_ANDROID)
         level->levelWasAltered();
+#else
+        level->m_isVerified = false;
+        level->m_isUploaded = false;
+#endif
 
         std::string target = levelNameOf(level);
         showAlert("GD Code+", fmt::format(
