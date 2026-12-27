@@ -1,0 +1,15 @@
+{
+    "geode": "6.2.0",
+    "gd": {
+        "win": "2.2091",
+        "mac": "2.2091",
+        "android": "2.2091",
+        "ios": "2.2091"
+    },
+    "id": "shene.gd-code-plus",
+    "name": "GD Code+",
+    "version": "v1.0.0",
+    "developer": "Shene Khalil",
+    "description": "Pick a .GDC file, choose one of your levels, and convert GDC+ code into Geometry Dash blocks and triggers.",
+    "tags": ["editor", "utility"]
+}

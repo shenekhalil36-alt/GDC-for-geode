@@ -1,0 +1,1490 @@
+#include <algorithm>
+#include <cctype>
+#include <climits>
+// GDC+ compiler (C++ port of gdcplus.py). See gdc_compiler.hpp.
+#include "gdc_compiler.hpp"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <stdexcept>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace gdc {
+
+namespace {
+
+constexpr double GRID = 30.0;
+constexpr double TRIGGER_GRID_Y = 11.0;
+
+struct GDCError {
+    std::string message;
+    int line;
+    int col;
+};
+
+[[noreturn]] void fail(const std::string& msg, int line, int col) {
+    throw GDCError{msg, line, col};
+}
+
+// ---------------------------------------------------------------- formatting
+
+// Python repr() of a string, used in error messages.
+std::string pyRepr(const std::string& s) {
+    bool hasSingle = s.find('\'') != std::string::npos;
+    bool hasDouble = s.find('"') != std::string::npos;
+    char q = (hasSingle && !hasDouble) ? '"' : '\'';
+    std::string out(1, q);
+    for (unsigned char c : s) {
+        if (c == '\\') out += "\\\\";
+        else if (c == static_cast<unsigned char>(q)) { out += '\\'; out += static_cast<char>(c); }
+        else if (c == '\n') out += "\\n";
+        else if (c == '\r') out += "\\r";
+        else if (c == '\t') out += "\\t";
+        else if (c < 0x20 || c == 0x7f) {
+            char buf[8];
+            std::snprintf(buf, sizeof buf, "\\x%02x", c);
+            out += buf;
+        } else out += static_cast<char>(c);
+    }
+    out += q;
+    return out;
+}
+
+std::string intToStr(long long v) { return std::to_string(v); }
+
+bool isIntegral(double v) { return std::isfinite(v) && v == std::floor(v); }
+
+// Python: str(int(v)) when integral, else repr(v)
+std::string numText(double v) {
+    if (isIntegral(v) && std::fabs(v) < 1e18) return intToStr(static_cast<long long>(v));
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "%.17g", v);
+    std::string s = buf;
+    if (s.find('.') == std::string::npos && s.find('e') == std::string::npos) s += ".0";
+    return s;
+}
+
+// Python fmt_num
+std::string fmtNum(double v) {
+    if (isIntegral(v) && std::fabs(v) < 1e15) return intToStr(static_cast<long long>(v));
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "%.4f", v);
+    std::string s = buf;
+    while (!s.empty() && s.back() == '0') s.pop_back();
+    if (!s.empty() && s.back() == '.') s.pop_back();
+    if (s == "-0" || s.empty()) return "0";
+    return s;
+}
+
+// ---------------------------------------------------------------- lexer
+
+enum class TK { Number, String, Color, Ident, Keyword, Op, Eof };
+
+struct Token {
+    TK kind;
+    std::string text;   // ident/keyword/op/string/color
+    double num = 0;     // number
+    int line = 0;
+    int col = 0;
+};
+
+bool isKeyword(const std::string& w) {
+    static const std::set<std::string> kw = {"level", "let", "for", "in", "fn", "group", "if", "else", "return", "true", "false"};
+    return kw.count(w) > 0;
+}
+
+bool isDigit(char c) { return c >= '0' && c <= '9'; }
+bool isAlpha(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || static_cast<unsigned char>(c) >= 0x80; }
+bool isAlnum(char c) { return isAlpha(c) || isDigit(c); }
+bool isHex(char c) { return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
+
+// length in characters (UTF-8 code points), matching Python string indexing
+size_t charLen(const std::string& s) {
+    size_t n = 0;
+    for (unsigned char c : s) if ((c & 0xC0) != 0x80) n++;
+    return n;
+}
+
+std::vector<Token> tokenize(const std::string& src) {
+    std::vector<Token> tokens;
+    size_t i = 0, n = src.size();
+    int line = 1, col = 1;
+    auto adv = [&](size_t k = 1) {
+        for (size_t j = 0; j < k && i < n; j++) {
+            unsigned char c = static_cast<unsigned char>(src[i]);
+            if (c == '\n') { line += 1; col = 1; }
+            else if ((c & 0xC0) != 0x80) { col += 1; }
+            i += 1;
+        }
+    };
+    auto starts = [&](const char* p) { return src.compare(i, std::char_traits<char>::length(p), p) == 0; };
+
+    while (i < n) {
+        char c = src[i];
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') { adv(); continue; }
+        if (starts("//")) {
+            while (i < n && src[i] != '\n') adv();
+            continue;
+        }
+        if (starts("/*")) {
+            int sl = line, sc = col;
+            adv(2);
+            while (i < n && !starts("*/")) adv();
+            if (i >= n) fail("unterminated block comment", sl, sc);
+            adv(2);
+            continue;
+        }
+        int sl = line, sc = col;
+        if (isDigit(c) || (c == '.' && i + 1 < n && isDigit(src[i + 1]) && !starts(".."))) {
+            size_t j = i;
+            while (j < n && isDigit(src[j])) j++;
+            if (j < n && src[j] == '.' && src.compare(j, 2, "..") != 0) {
+                j++;
+                while (j < n && isDigit(src[j])) j++;
+            }
+            std::string text = src.substr(i, j - i);
+            adv(j - i);
+            Token t{TK::Number, text, std::strtod(text.c_str(), nullptr), sl, sc};
+            tokens.push_back(t);
+            continue;
+        }
+        if (c == '"') {
+            adv();
+            std::string buf;
+            while (i < n && src[i] != '"') {
+                if (src[i] == '\n') fail("unterminated string", sl, sc);
+                if (src[i] == '\\' && i + 1 < n) {
+                    char nxt = src[i + 1];
+                    char mapped = nxt;
+                    if (nxt == 'n') mapped = '\n';
+                    else if (nxt == 't') mapped = '\t';
+                    buf += mapped;
+                    adv(2);
+                    continue;
+                }
+                buf += src[i];
+                adv();
+            }
+            if (i >= n) fail("unterminated string", sl, sc);
+            adv();
+            tokens.push_back(Token{TK::String, buf, 0, sl, sc});
+            continue;
+        }
+        if (c == '#') {
+            adv();
+            size_t j = i;
+            while (j < n && isHex(src[j])) j++;
+            std::string hexd = src.substr(i, j - i);
+            if (hexd.size() == 3) {
+                std::string e;
+                for (char h : hexd) { e += h; e += h; }
+                hexd = e;
+            }
+            if (hexd.size() != 6) fail("a color must be #RGB or #RRGGBB", sl, sc);
+            adv(j - i);
+            for (auto& h : hexd) h = static_cast<char>(std::toupper(static_cast<unsigned char>(h)));
+            tokens.push_back(Token{TK::Color, "#" + hexd, 0, sl, sc});
+            continue;
+        }
+        if (isAlpha(c) || c == '_') {
+            size_t j = i;
+            while (j < n && (isAlnum(src[j]) || src[j] == '_')) j++;
+            std::string word = src.substr(i, j - i);
+            adv(j - i);
+            tokens.push_back(Token{isKeyword(word) ? TK::Keyword : TK::Ident, word, 0, sl, sc});
+            continue;
+        }
+        std::string two = src.substr(i, 2);
+        static const std::set<std::string> twoChar = {"..", "==", "!=", "<=", ">=", "&&", "||"};
+        if (two.size() == 2 && twoChar.count(two)) {
+            adv(2);
+            tokens.push_back(Token{TK::Op, two, 0, sl, sc});
+            continue;
+        }
+        static const std::string oneChar = "+-*/%(){},;:=<>!.";
+        if (oneChar.find(c) != std::string::npos) {
+            adv();
+            tokens.push_back(Token{TK::Op, std::string(1, c), 0, sl, sc});
+            continue;
+        }
+        // unexpected character: report the whole UTF-8 character
+        size_t len = 1;
+        unsigned char uc = static_cast<unsigned char>(c);
+        if ((uc & 0xE0) == 0xC0) len = 2; else if ((uc & 0xF0) == 0xE0) len = 3; else if ((uc & 0xF8) == 0xF0) len = 4;
+        fail("unexpected character " + pyRepr(src.substr(i, len)), sl, sc);
+    }
+    tokens.push_back(Token{TK::Eof, "", 0, line, col});
+    return tokens;
+}
+
+// ---------------------------------------------------------------- AST
+
+enum class EK { Num, Str, Color, Bool, Var, Unary, Binary, Call };
+enum class SK { Let, Assign, Call, For, Fn, Group, If, Return };
+
+struct Expr;
+struct Stmt;
+using ExprP = std::shared_ptr<Expr>;
+using StmtP = std::shared_ptr<Stmt>;
+
+struct Arg {
+    std::optional<std::string> name;
+    ExprP value;
+    int line;
+    int col;
+};
+
+struct Expr {
+    EK kind;
+    int line = 0, col = 0;
+    double num = 0;
+    std::string str;
+    bool b = false;
+    std::string op;
+    ExprP left, right;
+    std::vector<Arg> args;
+};
+
+struct LevelProp {
+    std::string key;
+    ExprP value;
+    int line, col;
+};
+
+struct LevelDecl {
+    std::string name;
+    std::vector<LevelProp> props;
+};
+
+struct Stmt {
+    SK kind;
+    int line = 0, col = 0;
+    std::string name;
+    ExprP expr;
+    ExprP start, end, cond;
+    std::shared_ptr<struct CallHolder> call;
+    std::vector<std::string> params;
+    std::vector<StmtP> body;
+    std::vector<StmtP> orelse;
+};
+
+struct CallHolder { ExprP call; };
+
+struct Program {
+    std::optional<LevelDecl> level;
+    std::vector<StmtP> body;
+};
+
+ExprP mkExpr(EK k, int line, int col) {
+    auto e = std::make_shared<Expr>();
+    e->kind = k; e->line = line; e->col = col;
+    return e;
+}
+StmtP mkStmt(SK k, int line, int col) {
+    auto s = std::make_shared<Stmt>();
+    s->kind = k; s->line = line; s->col = col;
+    return s;
+}
+
+bool isObjectCall(const std::string& n);
+bool isTriggerCall(const std::string& n);
+
+// ---------------------------------------------------------------- parser
+
+class Parser {
+public:
+    explicit Parser(std::vector<Token> toks) : toks_(std::move(toks)) {}
+
+    Program parse() {
+        Program prog;
+        if (isKw("level")) prog.level = levelDecl();
+        while (peek().kind != TK::Eof) {
+            if (isKw("level")) {
+                const Token& t = peek();
+                fail("only one level header is allowed, and it must come first", t.line, t.col);
+            }
+            prog.body.push_back(statement());
+        }
+        return prog;
+    }
+
+private:
+    std::vector<Token> toks_;
+    size_t p_ = 0;
+
+    const Token& peek(size_t k = 0) const { return toks_[std::min(p_ + k, toks_.size() - 1)]; }
+    const Token& next() {
+        const Token& t = toks_[p_];
+        if (t.kind != TK::Eof) p_++;
+        return t;
+    }
+    bool isOp(const std::string& op, size_t k = 0) const { const Token& t = peek(k); return t.kind == TK::Op && t.text == op; }
+    bool isKw(const std::string& kw, size_t k = 0) const { const Token& t = peek(k); return t.kind == TK::Keyword && t.text == kw; }
+
+    static std::string pyFloatRepr(double v) {
+        char buf[64];
+        std::snprintf(buf, sizeof buf, "%.16g", v);
+        std::string s = buf;
+        if (s.find('.') == std::string::npos && s.find('e') == std::string::npos && s.find("inf") == std::string::npos && s.find("nan") == std::string::npos) s += ".0";
+        return s;
+    }
+    static std::string describe(const Token& t) {
+        if (t.kind == TK::Eof) return "end of file";
+        if (t.kind == TK::Number) return pyFloatRepr(t.num);
+        return pyRepr(t.text);
+    }
+
+    void expectOp(const std::string& op, const std::string& what = "") {
+        if (!isOp(op)) {
+            const Token& t = peek();
+            std::string got = describe(t);
+            fail("expected " + (what.empty() ? pyRepr(op) : what) + " but found " + got, t.line, t.col);
+        }
+        next();
+    }
+
+    Token expectIdent(const std::string& what = "a name") {
+        const Token& t = peek();
+        if (t.kind != TK::Ident) {
+            std::string got = describe(t);
+            fail("expected " + what + " but found " + got, t.line, t.col);
+        }
+        return next();
+    }
+
+    LevelDecl levelDecl() {
+        const Token& t = next();
+        int tl = t.line, tc = t.col;
+        const Token& nameTok = peek();
+        if (nameTok.kind != TK::String) {
+            fail("expected a level name in quotes, e.g. level \"My Level\", but found " + describe(nameTok), nameTok.line, nameTok.col);
+        }
+        LevelDecl decl;
+        decl.name = nameTok.text;
+        next();
+        expectOp("{", "'{' after the level name");
+        while (!isOp("}")) {
+            if (peek().kind == TK::Eof) fail("unclosed level header, expected '}'", tl, tc);
+            const Token& k = peek();
+            if (k.kind != TK::Ident && k.kind != TK::Keyword) {
+                fail("expected a level setting name but found " + describe(k), k.line, k.col);
+            }
+            Token kt = next();
+            expectOp(":", "':' after the level setting name");
+            ExprP v = expression();
+            decl.props.push_back(LevelProp{kt.text, v, kt.line, kt.col});
+            if (isOp(";")) next();
+        }
+        next();
+        return decl;
+    }
+
+    std::vector<StmtP> block() {
+        const Token& open = peek();
+        int ol = open.line, oc = open.col;
+        expectOp("{", "'{'");
+        std::vector<StmtP> body;
+        while (!isOp("}")) {
+            if (peek().kind == TK::Eof) fail("unclosed block, expected '}'", ol, oc);
+            body.push_back(statement());
+        }
+        next();
+        return body;
+    }
+
+    StmtP statement() {
+        Token t = peek();
+        if (t.kind == TK::Keyword) {
+            if (t.text == "let") return letStmt();
+            if (t.text == "for") return forStmt();
+            if (t.text == "fn") return fnDecl();
+            if (t.text == "group") return groupStmt();
+            if (t.text == "if") return ifStmt();
+            if (t.text == "return") {
+                next();
+                ExprP expr;
+                if (!isOp(";")) expr = expression();
+                expectOp(";", "';' after return");
+                auto s = mkStmt(SK::Return, t.line, t.col);
+                s->expr = expr;
+                return s;
+            }
+            fail("unexpected keyword " + pyRepr(t.text), t.line, t.col);
+        }
+        if (t.kind == TK::Ident) {
+            if (isOp("=", 1)) {
+                next(); next();
+                ExprP expr = expression();
+                expectOp(";", "';' after assignment");
+                auto s = mkStmt(SK::Assign, t.line, t.col);
+                s->name = t.text; s->expr = expr;
+                return s;
+            }
+            if (isOp("(", 1)) {
+                ExprP call = this->call();
+                expectOp(";", "';' after " + call->str + "(...)");
+                auto s = mkStmt(SK::Call, t.line, t.col);
+                s->call = std::make_shared<CallHolder>();
+                s->call->call = call;
+                return s;
+            }
+            fail("unexpected name " + pyRepr(t.text) + "; did you mean to call it or assign to it?", t.line, t.col);
+        }
+        if (isOp(";")) {
+            next();
+            auto s = mkStmt(SK::Call, t.line, t.col);
+            s->call = std::make_shared<CallHolder>();
+            return s;
+        }
+        fail("unexpected " + describe(t), t.line, t.col);
+    }
+
+    StmtP letStmt() {
+        Token t = next();
+        Token name = expectIdent("a variable name after 'let'");
+        expectOp("=", "'=' in let statement");
+        ExprP expr = expression();
+        expectOp(";", "';' after let statement");
+        auto s = mkStmt(SK::Let, t.line, t.col);
+        s->name = name.text; s->expr = expr;
+        return s;
+    }
+
+    StmtP forStmt() {
+        Token t = next();
+        Token var = expectIdent("a loop variable after 'for'");
+        if (!isKw("in")) {
+            const Token& k = peek();
+            fail("expected 'in' but found " + describe(k), k.line, k.col);
+        }
+        next();
+        ExprP start = expression();
+        expectOp("..", "'..' between the range start and end");
+        ExprP end = expression();
+        auto body = block();
+        auto s = mkStmt(SK::For, t.line, t.col);
+        s->name = var.text; s->start = start; s->end = end; s->body = std::move(body);
+        return s;
+    }
+
+    StmtP fnDecl() {
+        Token t = next();
+        Token name = expectIdent("a function name after 'fn'");
+        if (isObjectCall(name.text) || isTriggerCall(name.text)) {
+            fail(pyRepr(name.text) + " is a built-in and cannot be redefined", name.line, name.col);
+        }
+        expectOp("(", "'(' after the function name");
+        std::vector<std::string> params;
+        while (!isOp(")")) {
+            Token p = expectIdent("a parameter name");
+            params.push_back(p.text);
+            if (isOp(",")) next();
+            else if (!isOp(")")) {
+                const Token& k = peek();
+                fail("expected ',' or ')' in parameter list but found " + describe(k), k.line, k.col);
+            }
+        }
+        next();
+        auto body = block();
+        auto s = mkStmt(SK::Fn, t.line, t.col);
+        s->name = name.text; s->params = std::move(params); s->body = std::move(body);
+        return s;
+    }
+
+    StmtP groupStmt() {
+        Token t = next();
+        Token name = expectIdent("a group name after 'group'");
+        auto body = block();
+        auto s = mkStmt(SK::Group, t.line, t.col);
+        s->name = name.text; s->body = std::move(body);
+        return s;
+    }
+
+    StmtP ifStmt() {
+        Token t = next();
+        ExprP cond = expression();
+        auto body = block();
+        std::vector<StmtP> orelse;
+        if (isKw("else")) {
+            next();
+            if (isKw("if")) orelse = {ifStmt()};
+            else orelse = block();
+        }
+        auto s = mkStmt(SK::If, t.line, t.col);
+        s->cond = cond; s->body = std::move(body); s->orelse = std::move(orelse);
+        return s;
+    }
+
+    ExprP call() {
+        Token name = next();
+        expectOp("(");
+        auto c = mkExpr(EK::Call, name.line, name.col);
+        c->str = name.text;
+        while (!isOp(")")) {
+            if (peek().kind == TK::Eof) fail("unclosed argument list for " + name.text + "(...)", name.line, name.col);
+            Token k = peek();
+            Arg a;
+            if ((k.kind == TK::Ident || k.kind == TK::Keyword) && isOp(":", 1)) {
+                next(); next();
+                a.name = k.text;
+                a.value = expression();
+                a.line = k.line; a.col = k.col;
+            } else {
+                const Token& kt = peek();
+                a.line = kt.line; a.col = kt.col;
+                a.value = expression();
+            }
+            c->args.push_back(a);
+            if (isOp(",")) next();
+            else if (!isOp(")")) {
+                const Token& k2 = peek();
+                fail("expected ',' or ')' but found " + describe(k2), k2.line, k2.col);
+            }
+        }
+        next();
+        return c;
+    }
+
+    ExprP expression() { return orExpr(); }
+
+    ExprP orExpr() {
+        ExprP left = andExpr();
+        while (isOp("||")) {
+            Token t = next();
+            auto b = mkExpr(EK::Binary, t.line, t.col);
+            b->op = "||"; b->left = left; b->right = andExpr();
+            left = b;
+        }
+        return left;
+    }
+    ExprP andExpr() {
+        ExprP left = cmpExpr();
+        while (isOp("&&")) {
+            Token t = next();
+            auto b = mkExpr(EK::Binary, t.line, t.col);
+            b->op = "&&"; b->left = left; b->right = cmpExpr();
+            left = b;
+        }
+        return left;
+    }
+    ExprP cmpExpr() {
+        ExprP left = addExpr();
+        while (isOp("==") || isOp("!=") || isOp("<") || isOp(">") || isOp("<=") || isOp(">=")) {
+            Token t = next();
+            auto b = mkExpr(EK::Binary, t.line, t.col);
+            b->op = t.text; b->left = left; b->right = addExpr();
+            left = b;
+        }
+        return left;
+    }
+    ExprP addExpr() {
+        ExprP left = mulExpr();
+        while (isOp("+") || isOp("-")) {
+            Token t = next();
+            auto b = mkExpr(EK::Binary, t.line, t.col);
+            b->op = t.text; b->left = left; b->right = mulExpr();
+            left = b;
+        }
+        return left;
+    }
+    ExprP mulExpr() {
+        ExprP left = unary();
+        while (isOp("*") || isOp("/") || isOp("%")) {
+            Token t = next();
+            auto b = mkExpr(EK::Binary, t.line, t.col);
+            b->op = t.text; b->left = left; b->right = unary();
+            left = b;
+        }
+        return left;
+    }
+    ExprP unary() {
+        if (isOp("-") || isOp("!")) {
+            Token t = next();
+            auto u = mkExpr(EK::Unary, t.line, t.col);
+            u->op = t.text; u->left = unary();
+            return u;
+        }
+        return primary();
+    }
+    ExprP primary() {
+        Token t = peek();
+        if (t.kind == TK::Number) {
+            next();
+            const Token& nx = peek();
+            std::string nt = numText(t.num);
+            if (nx.kind == TK::Ident && nx.text == "x" && nx.line == t.line && nx.col == t.col + static_cast<int>(charLen(nt))) {
+                next();
+                auto s = mkExpr(EK::Str, t.line, t.col);
+                s->str = nt + "x";
+                return s;
+            }
+            auto e = mkExpr(EK::Num, t.line, t.col);
+            e->num = t.num;
+            return e;
+        }
+        if (t.kind == TK::String) { next(); auto e = mkExpr(EK::Str, t.line, t.col); e->str = t.text; return e; }
+        if (t.kind == TK::Color) { next(); auto e = mkExpr(EK::Color, t.line, t.col); e->str = t.text; return e; }
+        if (t.kind == TK::Keyword && (t.text == "true" || t.text == "false")) {
+            next();
+            auto e = mkExpr(EK::Bool, t.line, t.col);
+            e->b = t.text == "true";
+            return e;
+        }
+        if (t.kind == TK::Ident) {
+            if (isOp("(", 1)) return call();
+            next();
+            auto e = mkExpr(EK::Var, t.line, t.col);
+            e->str = t.text;
+            return e;
+        }
+        if (isOp("(")) {
+            next();
+            ExprP e = expression();
+            expectOp(")", "')'");
+            return e;
+        }
+        fail("expected a value but found " + describe(t), t.line, t.col);
+    }
+};
+
+// ---------------------------------------------------------------- values
+
+enum class VT { Num, Bool, Str, Group, Color, None };
+
+struct Value {
+    VT type = VT::None;
+    double num = 0;
+    bool b = false;
+    std::string str;  // text, group name, or color hex
+
+    static Value number(double v) { Value x; x.type = VT::Num; x.num = v; return x; }
+    static Value boolean(bool v) { Value x; x.type = VT::Bool; x.b = v; return x; }
+    static Value text(std::string v) { Value x; x.type = VT::Str; x.str = std::move(v); return x; }
+    static Value group(std::string v) { Value x; x.type = VT::Group; x.str = std::move(v); return x; }
+    static Value color(std::string v) { Value x; x.type = VT::Color; x.str = std::move(v); return x; }
+    static Value none() { return Value{}; }
+};
+
+std::string typeName(const Value& v) {
+    switch (v.type) {
+        case VT::Bool: return "bool";
+        case VT::Num: return "number";
+        case VT::Str: return "text";
+        case VT::Group: return "group";
+        case VT::Color: return "color";
+        default: return "nothing";
+    }
+}
+
+std::string show(const Value& v) {
+    switch (v.type) {
+        case VT::Bool: return v.b ? "true" : "false";
+        case VT::Num: return fmtNum(v.num);
+        case VT::Group: return v.str;
+        case VT::Color: return v.str;
+        case VT::None: return "None";
+        default: return v.str;
+    }
+}
+
+std::string lower(std::string s) {
+    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+void rgbOf(const std::string& hex, int& r, int& g, int& b) {
+    std::string h = (!hex.empty() && hex[0] == '#') ? hex.substr(1) : hex;
+    auto part = [&](size_t i) { return static_cast<int>(std::strtol(h.substr(i, 2).c_str(), nullptr, 16)); };
+    r = part(0); g = part(2); b = part(4);
+}
+
+// ---------------------------------------------------------------- built-ins
+
+const std::map<std::string, int>& pads() {
+    static const std::map<std::string, int> m = {{"yellow", 35}, {"pink", 140}, {"red", 1332}, {"blue", 67}};
+    return m;
+}
+const std::map<std::string, int>& orbs() {
+    static const std::map<std::string, int> m = {{"yellow", 36}, {"pink", 141}, {"red", 1333}, {"blue", 84}, {"green", 1022}, {"black", 1330}};
+    return m;
+}
+const std::map<std::string, int>& portals() {
+    static const std::map<std::string, int> m = {
+        {"cube", 12}, {"ship", 13}, {"ball", 47}, {"ufo", 111}, {"wave", 660}, {"robot", 745},
+        {"spider", 1331}, {"swing", 1933}, {"mini", 101}, {"normal", 99},
+        {"gravity_flip", 11}, {"gravity_normal", 10},
+        {"speed_half", 200}, {"speed_1x", 201}, {"speed_2x", 202}, {"speed_3x", 203}, {"speed_4x", 1334},
+    };
+    return m;
+}
+std::string joinKeys(std::initializer_list<const char*> keys) {
+    std::string s;
+    for (auto* k : keys) { if (!s.empty()) s += ", "; s += k; }
+    return s;
+}
+
+struct ObjDef { std::vector<std::string> positional; int id; bool hasId; };
+const std::map<std::string, ObjDef>& objects() {
+    static const std::map<std::string, ObjDef> m = {
+        {"block", {{"x", "y"}, 1, true}},
+        {"spike", {{"x", "y"}, 8, true}},
+        {"pad", {{"x", "y", "kind"}, 0, false}},
+        {"orb", {{"x", "y", "kind"}, 0, false}},
+        {"portal", {{"x", "y", "kind"}, 0, false}},
+        {"coin", {{"x", "y"}, 1329, true}},
+        {"saw", {{"x", "y"}, 88, true}},
+    };
+    return m;
+}
+bool isObjectCall(const std::string& n) { return objects().count(n) > 0; }
+
+const std::map<std::string, int>& modifiers() {
+    static const std::map<std::string, int> m = {
+        {"rot", 6}, {"rotation", 6}, {"scale", 32}, {"color", 21}, {"detail", 22},
+        {"flip_x", 4}, {"flip_y", 5}, {"layer", 20}, {"z", 24}, {"no_touch", 121},
+    };
+    return m;
+}
+
+const std::map<std::string, int>& easings() {
+    static const std::map<std::string, int> m = {
+        {"none", 0}, {"easeInOut", 1}, {"easeIn", 2}, {"easeOut", 3},
+        {"elasticInOut", 4}, {"elasticIn", 5}, {"elasticOut", 6},
+        {"bounceInOut", 7}, {"bounceIn", 8}, {"bounceOut", 9},
+        {"expoInOut", 10}, {"expoIn", 11}, {"expoOut", 12},
+        {"sineInOut", 13}, {"sineIn", 14}, {"sineOut", 15},
+        {"backInOut", 16}, {"backIn", 17}, {"backOut", 18},
+    };
+    return m;
+}
+
+struct TrigDef {
+    int id;
+    std::vector<std::string> required;
+    std::vector<std::pair<std::string, Value>> defaults;
+};
+const std::map<std::string, TrigDef>& triggers() {
+    static const std::map<std::string, TrigDef> m = {
+        {"move", {901, {"at", "group"}, {{"dx", Value::number(0)}, {"dy", Value::number(0)}, {"time", Value::number(0.5)}, {"ease", Value::text("none")}}}},
+        {"alpha", {1007, {"at", "group"}, {{"opacity", Value::number(0)}, {"time", Value::number(0.5)}}}},
+        {"pulse", {1006, {"at", "target"}, {{"color", Value::color("#FFFFFF")}, {"fadeIn", Value::number(0.0)}, {"hold", Value::number(0.2)}, {"fadeOut", Value::number(0.5)}}}},
+        {"toggle", {1049, {"at", "group"}, {{"active", Value::boolean(true)}}}},
+        {"rotate", {1346, {"at", "group"}, {{"deg", Value::number(90)}, {"time", Value::number(0.5)}}}},
+        {"shake", {1520, {"at"}, {{"strength", Value::number(2)}, {"interval", Value::number(0.05)}, {"time", Value::number(0.5)}}}},
+        {"color_trigger", {899, {"at", "channel", "color"}, {{"time", Value::number(0.5)}}}},
+        {"spawn", {1268, {"at", "group"}, {{"delay", Value::number(0)}}}},
+        {"zoom", {1913, {"at"}, {{"scale", Value::number(1)}, {"time", Value::number(0.5)}}}},
+    };
+    return m;
+}
+bool isTriggerCall(const std::string& n) { return triggers().count(n) > 0; }
+
+const std::map<std::string, int>& channels() {
+    static const std::map<std::string, int> m = {{"bg", 1000}, {"ground", 1001}, {"line", 1002}, {"obj", 1004}, {"object", 1004}};
+    return m;
+}
+const std::map<std::string, int>& speeds() {
+    static const std::map<std::string, int> m = {{"half", 1}, {"0.5x", 1}, {"slow", 1}, {"1x", 0}, {"normal", 0}, {"2x", 2}, {"3x", 3}, {"4x", 4}};
+    return m;
+}
+
+// ---------------------------------------------------------------- interpreter
+
+struct Placed {
+    int id;
+    double x, y;
+    std::vector<std::pair<int, std::string>> props;
+    std::vector<int> groups;
+    bool trigger = false;
+    std::string trigType;
+    int trigGroup = 0;  // spawn target
+
+    std::string toString() const {
+        std::string s = "1," + intToStr(id) + ",2," + fmtNum(x) + ",3," + fmtNum(y);
+        for (auto& kv : props) s += "," + intToStr(kv.first) + "," + kv.second;
+        if (!groups.empty()) {
+            s += ",57,";
+            for (size_t i = 0; i < groups.size(); i++) { if (i) s += "."; s += intToStr(groups[i]); }
+        }
+        return s;
+    }
+};
+
+struct Scope {
+    std::map<std::string, Value> vars;
+    std::shared_ptr<Scope> parent;
+    explicit Scope(std::shared_ptr<Scope> p = nullptr) : parent(std::move(p)) {}
+    Scope* lookup(const std::string& name) {
+        Scope* s = this;
+        while (s) {
+            if (s->vars.count(name)) return s;
+            s = s->parent.get();
+        }
+        return nullptr;
+    }
+};
+
+struct ReturnSignal { Value value; };
+
+struct Bound { Value v; int line; int col; };
+
+class Compiler {
+public:
+    explicit Compiler(Program prog) : program_(std::move(prog)) {
+        globals_ = std::make_shared<Scope>();
+    }
+
+    CompileResult compile() {
+        if (program_.level) {
+            levelName_ = program_.level->name;
+            for (auto& p : program_.level->props) levelProp(p);
+        }
+        collectFunctions(program_.body);
+        predeclareGroups(program_.body);
+        try {
+            execBlock(program_.body, globals_);
+        } catch (ReturnSignal&) {
+            // a top-level return simply ends the program
+        }
+        markSpawned();
+        return result();
+    }
+
+private:
+    static constexpr long MAX_STEPS = 2000000;
+    static constexpr int MAX_DEPTH = 200;
+
+    Program program_;
+    std::vector<Placed> objs_;
+    std::map<std::string, StmtP> functions_;
+    std::map<std::string, int> groupIds_;
+    std::vector<int> groupStack_;
+    std::shared_ptr<Scope> globals_;
+    int groupContext_ = 0;
+    long steps_ = 0;
+    int depth_ = 0;
+
+    std::string levelName_ = "GDC+ Level";
+    int speed_ = 0;
+    std::string bg_ = "#0A1628";
+    std::string ground_ = "#102040";
+    std::optional<std::string> line_;
+    long long song_ = 0;
+    std::map<int, std::string> channels_;
+
+    int groupId(const std::string& name, int line, int col) {
+        auto it = groupIds_.find(name);
+        if (it != groupIds_.end()) return it->second;
+        if (groupIds_.size() >= 9999) fail("too many groups", line, col);
+        int id = static_cast<int>(groupIds_.size()) + 1;
+        groupIds_[name] = id;
+        return id;
+    }
+
+    void predeclareGroups(const std::vector<StmtP>& body) {
+        for (auto& st : body) {
+            if (st->kind == SK::Group) {
+                groupId(st->name, st->line, st->col);
+                predeclareGroups(st->body);
+            } else if (st->kind == SK::For || st->kind == SK::Fn) {
+                predeclareGroups(st->body);
+            } else if (st->kind == SK::If) {
+                predeclareGroups(st->body);
+                predeclareGroups(st->orelse);
+            }
+        }
+    }
+
+    void collectFunctions(const std::vector<StmtP>& body) {
+        for (auto& st : body) {
+            if (st->kind == SK::Fn) {
+                if (functions_.count(st->name)) fail("function " + pyRepr(st->name) + " is defined twice", st->line, st->col);
+                functions_[st->name] = st;
+            } else if (st->kind == SK::Group || st->kind == SK::For) {
+                collectFunctions(st->body);
+            } else if (st->kind == SK::If) {
+                collectFunctions(st->body);
+                collectFunctions(st->orelse);
+            }
+        }
+    }
+
+    void levelProp(const LevelProp& p) {
+        const std::string& key = p.key;
+        Scope empty;
+        Value v = eval(p.value, empty);
+        if (key == "speed") {
+            std::string s = lower(show(v));
+            auto it = speeds().find(s);
+            if (it != speeds().end()) {
+                speed_ = it->second;
+            } else if (v.type == VT::Num && (v.num == 0.5 || v.num == 1 || v.num == 2 || v.num == 3 || v.num == 4)) {
+                std::string k = v.num == 0.5 ? "0.5x" : intToStr(static_cast<long long>(v.num)) + "x";
+                speed_ = speeds().at(k);
+            } else {
+                fail("unknown speed " + pyRepr(show(v)) + "; use 0.5x, 1x, 2x, 3x or 4x", p.line, p.col);
+            }
+        } else if (key == "bg" || key == "ground" || key == "line") {
+            std::string c = asColor(v, p.line, p.col, key);
+            if (key == "bg") bg_ = c; else if (key == "ground") ground_ = c; else line_ = c;
+        } else if (key == "song") {
+            song_ = pyInt(asNumber(v, p.line, p.col, "song"));
+        } else if (key.rfind("color", 0) == 0 && key.size() > 5 && key.find_first_not_of("0123456789", 5) == std::string::npos) {
+            channels_[std::atoi(key.c_str() + 5)] = asColor(v, p.line, p.col, key);
+        } else if (key == "name") {
+            levelName_ = show(v);
+        } else {
+            fail("unknown level setting " + pyRepr(key) + "; use speed, bg, ground, line, song or color1..color9", p.line, p.col);
+        }
+    }
+
+    static long long pyInt(double v) { return static_cast<long long>(std::trunc(v)); }
+
+    double asNumber(const Value& v, int line, int col, const std::string& what) {
+        if (v.type != VT::Num) fail(what + " must be a number, got " + typeName(v) + " " + show(v), line, col);
+        return v.num;
+    }
+
+    std::string asColor(const Value& v, int line, int col, const std::string& what) {
+        if (v.type == VT::Color) return v.str;
+        if (v.type == VT::Str && !v.str.empty() && v.str[0] == '#') {
+            std::string s = v.str;
+            for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            return s;
+        }
+        fail(what + " must be a color like #FF2E63, got " + show(v), line, col);
+    }
+
+    bool asBool(const Value& v, int line, int col, const std::string& what) {
+        if (v.type == VT::Bool) return v.b;
+        if (v.type == VT::Num) return v.num != 0;
+        fail(what + " must be true or false, got " + show(v), line, col);
+    }
+
+    int asGroup(const Value& v, int line, int col, const std::string& what = "group") {
+        if (v.type == VT::Group) return groupId(v.str, line, col);
+        if (v.type == VT::Num) {
+            long long gid = pyInt(v.num);
+            if (gid < 1 || gid > 9999) fail(what + " id must be between 1 and 9999", line, col);
+            return static_cast<int>(gid);
+        }
+        fail(what + " must be a group name such as g1, got " + typeName(v) + " " + show(v), line, col);
+    }
+
+    void tick(int line, int col) {
+        steps_++;
+        if (steps_ > MAX_STEPS) fail("the program ran too long (possible infinite loop)", line, col);
+    }
+
+    void execBlock(const std::vector<StmtP>& body, std::shared_ptr<Scope> scope) {
+        for (auto& st : body) execStmt(st, scope);
+    }
+
+    void execStmt(const StmtP& st, std::shared_ptr<Scope> scope) {
+        tick(st->line, st->col);
+        switch (st->kind) {
+            case SK::Let:
+                scope->vars[st->name] = eval(st->expr, *scope);
+                break;
+            case SK::Assign: {
+                Scope* owner = scope->lookup(st->name);
+                if (!owner) fail("unknown variable " + pyRepr(st->name) + "; declare it first with 'let " + st->name + " = ...;'", st->line, st->col);
+                owner->vars[st->name] = eval(st->expr, *scope);
+                break;
+            }
+            case SK::Call:
+                if (st->call && st->call->call) evalCall(*st->call->call, *scope);
+                break;
+            case SK::For: {
+                double a = asNumber(eval(st->start, *scope), st->line, st->col, "range start");
+                double b = asNumber(eval(st->end, *scope), st->line, st->col, "range end");
+                long long i = pyInt(a);
+                long long stop = pyInt(b);
+                long long step = stop >= i ? 1 : -1;
+                while ((step == 1 && i < stop) || (step == -1 && i > stop)) {
+                    tick(st->line, st->col);
+                    auto loop = std::make_shared<Scope>(scope);
+                    loop->vars[st->name] = Value::number(static_cast<double>(i));
+                    execBlock(st->body, loop);
+                    i += step;
+                }
+                break;
+            }
+            case SK::Fn:
+                break;
+            case SK::Group: {
+                int gid = groupId(st->name, st->line, st->col);
+                groupStack_.push_back(gid);
+                try {
+                    execBlock(st->body, std::make_shared<Scope>(scope));
+                } catch (...) {
+                    groupStack_.pop_back();
+                    throw;
+                }
+                groupStack_.pop_back();
+                break;
+            }
+            case SK::If:
+                if (truthy(eval(st->cond, *scope))) execBlock(st->body, std::make_shared<Scope>(scope));
+                else execBlock(st->orelse, std::make_shared<Scope>(scope));
+                break;
+            case SK::Return:
+                throw ReturnSignal{st->expr ? eval(st->expr, *scope) : Value::none()};
+        }
+    }
+
+    static bool truthy(const Value& v) {
+        if (v.type == VT::Bool) return v.b;
+        if (v.type == VT::Num) return v.num != 0;
+        return v.type != VT::None;
+    }
+
+    Value eval(const ExprP& e, Scope& scope) {
+        switch (e->kind) {
+            case EK::Num: return Value::number(e->num);
+            case EK::Str: return Value::text(e->str);
+            case EK::Color: return Value::color(e->str);
+            case EK::Bool: return Value::boolean(e->b);
+            case EK::Var: {
+                Scope* owner = scope.lookup(e->str);
+                if (owner) return owner->vars[e->str];
+                if (groupIds_.count(e->str)) return Value::group(e->str);
+                if (pads().count(e->str) || orbs().count(e->str) || portals().count(e->str) || easings().count(e->str) ||
+                    channels().count(e->str) || speeds().count(e->str)) {
+                    return Value::text(e->str);
+                }
+                if (groupContext_) return Value::group(e->str);
+                fail("unknown name " + pyRepr(e->str), e->line, e->col);
+            }
+            case EK::Unary: {
+                Value v = eval(e->left, scope);
+                if (e->op == "-") return Value::number(-asNumber(v, e->line, e->col, "operand of '-'"));
+                return Value::boolean(!truthy(v));
+            }
+            case EK::Binary: return evalBinary(e, scope);
+            case EK::Call: return evalCall(*e, scope);
+        }
+        fail("internal: unknown expression", e->line, e->col);
+    }
+
+    Value evalBinary(const ExprP& e, Scope& scope) {
+        const std::string& op = e->op;
+        if (op == "&&") return Value::boolean(truthy(eval(e->left, scope)) && truthy(eval(e->right, scope)));
+        if (op == "||") return Value::boolean(truthy(eval(e->left, scope)) || truthy(eval(e->right, scope)));
+        Value l = eval(e->left, scope);
+        Value r = eval(e->right, scope);
+        if (op == "==" || op == "!=") {
+            bool eq = false;
+            if (typeName(l) == typeName(r)) {
+                switch (l.type) {
+                    case VT::Num: eq = l.num == r.num; break;
+                    case VT::Bool: eq = l.b == r.b; break;
+                    case VT::None: eq = true; break;
+                    default: eq = l.str == r.str; break;
+                }
+            }
+            return Value::boolean(op == "==" ? eq : !eq);
+        }
+        double ln = asNumber(l, e->line, e->col, "left side of '" + op + "'");
+        double rn = asNumber(r, e->line, e->col, "right side of '" + op + "'");
+        if (op == "+") return Value::number(ln + rn);
+        if (op == "-") return Value::number(ln - rn);
+        if (op == "*") return Value::number(ln * rn);
+        if (op == "/") {
+            if (rn == 0) fail("division by zero", e->line, e->col);
+            return Value::number(ln / rn);
+        }
+        if (op == "%") {
+            if (rn == 0) fail("modulo by zero", e->line, e->col);
+            double res = std::fmod(std::fabs(ln), std::fabs(rn));
+            return Value::number(ln < 0 ? -res : res);
+        }
+        if (op == "<") return Value::boolean(ln < rn);
+        if (op == ">") return Value::boolean(ln > rn);
+        if (op == "<=") return Value::boolean(ln <= rn);
+        if (op == ">=") return Value::boolean(ln >= rn);
+        fail("unknown operator " + op, e->line, e->col);
+    }
+
+    Value evalArg(const ExprP& expr, Scope& scope, const std::optional<std::string>& name) {
+        if (name && (*name == "group" || *name == "groups" || *name == "target" || *name == "kind" || *name == "ease" || *name == "channel")) {
+            groupContext_++;
+            try {
+                Value v = eval(expr, scope);
+                groupContext_--;
+                return v;
+            } catch (...) {
+                groupContext_--;
+                throw;
+            }
+        }
+        return eval(expr, scope);
+    }
+
+    std::map<std::string, Bound> bindArgs(const Expr& call, const std::vector<std::string>& positional, Scope& scope) {
+        std::map<std::string, Bound> out;
+        size_t posIndex = 0;
+        bool seenNamed = false;
+        for (auto& a : call.args) {
+            if (!a.name) {
+                if (seenNamed) fail("positional arguments must come before named ones", a.line, a.col);
+                if (posIndex >= positional.size()) {
+                    fail(call.str + "() takes " + intToStr(static_cast<long long>(positional.size())) + " positional argument(s)", a.line, a.col);
+                }
+                const std::string& pname = positional[posIndex];
+                out[pname] = Bound{evalArg(a.value, scope, pname), a.line, a.col};
+                posIndex++;
+            } else {
+                seenNamed = true;
+                if (out.count(*a.name)) fail("argument " + pyRepr(*a.name) + " given twice", a.line, a.col);
+                out[*a.name] = Bound{evalArg(a.value, scope, a.name), a.line, a.col};
+            }
+        }
+        return out;
+    }
+
+    Value evalCall(const Expr& call, Scope& scope) {
+        const std::string& name = call.str;
+        if (isObjectCall(name)) { placeObject(call, scope); return Value::none(); }
+        if (isTriggerCall(name)) { placeTrigger(call, scope); return Value::none(); }
+        static const std::map<std::string, int> math = {{"abs", 1}, {"floor", 1}, {"ceil", 1}, {"round", 1}, {"sqrt", 1}, {"min", 2}, {"max", 2}};
+        auto mit = math.find(name);
+        if (mit != math.end()) {
+            int arity = mit->second;
+            bool named = false;
+            for (auto& a : call.args) if (a.name) named = true;
+            if (static_cast<int>(call.args.size()) != arity || named) {
+                fail(name + "() takes " + intToStr(arity) + " number argument(s)", call.line, call.col);
+            }
+            std::vector<double> vals;
+            for (auto& a : call.args) vals.push_back(asNumber(eval(a.value, scope), a.line, a.col, name + "() argument"));
+            if (name == "sqrt" && vals[0] < 0) fail("sqrt() of a negative number", call.line, call.col);
+            double a = vals[0];
+            if (name == "abs") return Value::number(std::fabs(a));
+            if (name == "floor") return Value::number(std::floor(a));
+            if (name == "ceil") return Value::number(std::ceil(a));
+            if (name == "round") return Value::number(a >= 0 ? std::floor(a + 0.5) : -std::floor(-a + 0.5));
+            if (name == "sqrt") return Value::number(std::sqrt(a));
+            if (name == "min") return Value::number(vals[1] < a ? vals[1] : a);
+            if (name == "max") return Value::number(vals[1] > a ? vals[1] : a);
+        }
+        auto fit = functions_.find(name);
+        if (fit != functions_.end()) {
+            StmtP fn = fit->second;
+            for (auto& a : call.args) if (a.name) fail("user functions take positional arguments only", call.line, call.col);
+            if (call.args.size() != fn->params.size()) {
+                fail(name + "() expects " + intToStr(static_cast<long long>(fn->params.size())) + " argument(s) but got " +
+                     intToStr(static_cast<long long>(call.args.size())), call.line, call.col);
+            }
+            std::vector<Value> vals;
+            for (auto& a : call.args) vals.push_back(eval(a.value, scope));
+            if (depth_ >= MAX_DEPTH) fail("functions are nested too deeply (infinite recursion?)", call.line, call.col);
+            auto local = std::make_shared<Scope>(globals_);
+            for (size_t i = 0; i < fn->params.size(); i++) local->vars[fn->params[i]] = vals[i];
+            depth_++;
+            try {
+                execBlock(fn->body, local);
+            } catch (ReturnSignal& r) {
+                depth_--;
+                return r.value;
+            } catch (...) {
+                depth_--;
+                throw;
+            }
+            depth_--;
+            return Value::none();
+        }
+        fail("unknown function or object " + pyRepr(name), call.line, call.col);
+    }
+
+    std::vector<int> currentGroups() {
+        std::vector<int> out;
+        for (int g : groupStack_) {
+            if (std::find(out.begin(), out.end(), g) == out.end()) out.push_back(g);
+        }
+        return out;
+    }
+
+    void placeObject(const Expr& call, Scope& scope) {
+        const ObjDef& def = objects().at(call.str);
+        const auto& positional = def.positional;
+        auto bound = bindArgs(call, positional, scope);
+        for (auto& p : positional) {
+            if (!bound.count(p) && !(p == "kind" && (call.str == "pad" || call.str == "orb"))) {
+                fail(call.str + "() is missing argument " + pyRepr(p), call.line, call.col);
+            }
+        }
+        double gx = asNumber(bound["x"].v, bound["x"].line, bound["x"].col, "x");
+        double gy = asNumber(bound["y"].v, bound["y"].line, bound["y"].col, "y");
+        int oid = def.id;
+        std::string variant;
+        if (std::find(positional.begin(), positional.end(), "kind") != positional.end()) {
+            Value kv;
+            int kl, kc;
+            if (bound.count("kind")) { kv = bound["kind"].v; kl = bound["kind"].line; kc = bound["kind"].col; }
+            else if (call.str == "pad" || call.str == "orb") { kv = Value::text("yellow"); kl = call.line; kc = call.col; }
+            else fail("portal() needs a type, e.g. portal(5, 1, ship)", call.line, call.col);
+            if (kv.type == VT::Group) kv = Value::text(kv.str);
+            if (kv.type != VT::Str) fail(call.str + " type must be a name, got " + show(kv), kl, kc);
+            const auto& table = call.str == "pad" ? pads() : call.str == "orb" ? orbs() : portals();
+            auto it = table.find(kv.str);
+            if (it == table.end()) fail("unknown " + call.str + " type " + pyRepr(kv.str) + "; use one of " + (call.str == "pad" ? joinKeys({"yellow", "pink", "red", "blue"}) : call.str == "orb" ? joinKeys({"yellow", "pink", "red", "blue", "green", "black"}) : joinKeys({"cube", "ship", "ball", "ufo", "wave", "robot", "spider", "swing", "mini", "normal", "gravity_flip", "gravity_normal", "speed_half", "speed_1x", "speed_2x", "speed_3x", "speed_4x"})), kl, kc);
+            variant = kv.str;
+            oid = it->second;
+        }
+        std::vector<int> groups = currentGroups();
+        std::vector<std::pair<int, std::string>> props;
+        for (auto& a : call.args) {
+            if (!a.name || std::find(positional.begin(), positional.end(), *a.name) != positional.end()) continue;
+            const Bound& bd = bound[*a.name];
+            const Value& v = bd.v;
+            int l = bd.line, c = bd.col;
+            if (*a.name == "group" || *a.name == "groups") {
+                int gid = asGroup(v, l, c);
+                if (std::find(groups.begin(), groups.end(), gid) == groups.end()) groups.push_back(gid);
+                continue;
+            }
+            auto mit = modifiers().find(*a.name);
+            if (mit == modifiers().end()) {
+                fail("unknown modifier " + pyRepr(*a.name) + " on " + call.str + "(); use rot, scale, group, color, detail, flip_x, flip_y, layer, z or no_touch", l, c);
+            }
+            int key = mit->second;
+            if (*a.name == "flip_x" || *a.name == "flip_y" || *a.name == "no_touch") {
+                props.push_back({key, asBool(v, l, c, *a.name) ? "1" : "0"});
+            } else if (*a.name == "color" || *a.name == "detail" || *a.name == "layer" || *a.name == "z") {
+                props.push_back({key, intToStr(pyInt(asNumber(v, l, c, *a.name)))});
+            } else {
+                props.push_back({key, fmtNum(asNumber(v, l, c, *a.name))});
+            }
+        }
+        Placed p;
+        p.id = oid; p.x = gx * GRID + 15; p.y = gy * GRID + 15; p.props = props; p.groups = groups;
+        objs_.push_back(p);
+    }
+
+    void placeTrigger(const Expr& call, Scope& scope) {
+        const TrigDef& def = triggers().at(call.str);
+        std::vector<std::string> positional = {"at"};
+        auto bound = bindArgs(call, positional, scope);
+        std::set<std::string> allowed(def.required.begin(), def.required.end());
+        for (auto& d : def.defaults) allowed.insert(d.first);
+        allowed.insert("y"); allowed.insert("group"); allowed.insert("spawn"); allowed.insert("touch");
+        for (auto& kv : bound) {
+            if (!allowed.count(kv.first)) fail("unknown argument " + pyRepr(kv.first) + " for " + call.str + "()", kv.second.line, kv.second.col);
+        }
+        for (auto& r : def.required) {
+            if (!bound.count(r)) fail(call.str + "() is missing argument " + pyRepr(r), call.line, call.col);
+        }
+        auto num = [&](const std::string& k) {
+            auto it = bound.find(k);
+            if (it != bound.end()) return asNumber(it->second.v, it->second.line, it->second.col, call.str + "() " + k);
+            for (auto& d : def.defaults) if (d.first == k) return asNumber(d.second, call.line, call.col, call.str + "() " + k);
+            fail("internal: missing default " + k, call.line, call.col);
+        };
+        auto valueOr = [&](const std::string& k) -> Value {
+            auto it = bound.find(k);
+            if (it != bound.end()) return it->second.v;
+            for (auto& d : def.defaults) if (d.first == k) return d.second;
+            return Value::none();
+        };
+
+        double at = num("at");
+        double gy = bound.count("y") ? num("y") : TRIGGER_GRID_Y;
+        std::vector<std::pair<int, std::string>> props;
+        std::vector<int> groups = currentGroups();
+        Placed p;
+        p.trigger = true;
+        p.trigType = call.str;
+        const std::string& nm = call.str;
+
+        if (nm == "move") {
+            int g = asGroup(bound["group"].v, bound["group"].line, bound["group"].col);
+            double dx = num("dx"), dy = num("dy"), t = num("time");
+            Value easeV = valueOr("ease");
+            int ease;
+            if (easeV.type == VT::Str) {
+                auto it = easings().find(easeV.str);
+                if (it == easings().end()) fail("unknown easing " + pyRepr(easeV.str) + "; use one of " + joinKeys({"none", "easeInOut", "easeIn", "easeOut", "elasticInOut", "elasticIn", "elasticOut", "bounceInOut", "bounceIn", "bounceOut", "expoInOut", "expoIn", "expoOut", "sineInOut", "sineIn", "sineOut", "backInOut", "backIn", "backOut"}), call.line, call.col);
+                ease = it->second;
+            } else {
+                ease = static_cast<int>(pyInt(asNumber(easeV, call.line, call.col, "ease")));
+            }
+            props.push_back({51, intToStr(g)});
+            props.push_back({28, fmtNum(dx * GRID)});
+            props.push_back({29, fmtNum(dy * GRID)});
+            props.push_back({10, fmtNum(t)});
+            if (ease) props.push_back({30, intToStr(ease)});
+        } else if (nm == "alpha") {
+            int g = asGroup(bound["group"].v, bound["group"].line, bound["group"].col);
+            double op = num("opacity"), t = num("time");
+            props.push_back({51, intToStr(g)});
+            props.push_back({35, fmtNum(op)});
+            props.push_back({10, fmtNum(t)});
+        } else if (nm == "pulse") {
+            const Bound& tb = bound["target"];
+            int target, ttype;
+            if (tb.v.type == VT::Str && (tb.v.str == "bg" || tb.v.str == "ground")) {
+                target = channels().at(tb.v.str); ttype = 0;
+            } else {
+                target = asGroup(tb.v, tb.line, tb.col, "pulse target"); ttype = 1;
+            }
+            std::string col = asColor(valueOr("color"), call.line, call.col, "pulse color");
+            int r, g, b; rgbOf(col, r, g, b);
+            double fi = num("fadeIn"), hold = num("hold"), fo = num("fadeOut");
+            props.push_back({7, intToStr(r)});
+            props.push_back({8, intToStr(g)});
+            props.push_back({9, intToStr(b)});
+            props.push_back({45, fmtNum(fi)});
+            props.push_back({46, fmtNum(hold)});
+            props.push_back({47, fmtNum(fo)});
+            props.push_back({51, intToStr(target)});
+            if (ttype) props.push_back({52, "1"});
+        } else if (nm == "toggle") {
+            int g = asGroup(bound["group"].v, bound["group"].line, bound["group"].col);
+            bool active = asBool(valueOr("active"), call.line, call.col, "active");
+            props.push_back({51, intToStr(g)});
+            props.push_back({56, active ? "1" : "0"});
+        } else if (nm == "rotate") {
+            int g = asGroup(bound["group"].v, bound["group"].line, bound["group"].col);
+            double deg = num("deg"), t = num("time");
+            props.push_back({51, intToStr(g)});
+            props.push_back({68, fmtNum(deg)});
+            props.push_back({10, fmtNum(t)});
+        } else if (nm == "shake") {
+            double s = num("strength"), iv = num("interval"), t = num("time");
+            props.push_back({75, fmtNum(s)});
+            props.push_back({84, fmtNum(iv)});
+            props.push_back({10, fmtNum(t)});
+        } else if (nm == "color_trigger") {
+            const Bound& cb = bound["channel"];
+            int ch;
+            if (cb.v.type == VT::Str) {
+                auto it = channels().find(cb.v.str);
+                if (it == channels().end()) fail("unknown color channel " + pyRepr(cb.v.str) + "; use bg, ground, line or a channel number", cb.line, cb.col);
+                ch = it->second;
+            } else {
+                ch = static_cast<int>(pyInt(asNumber(cb.v, cb.line, cb.col, "channel")));
+            }
+            std::string col = asColor(bound["color"].v, bound["color"].line, bound["color"].col, "color");
+            int r, g, b; rgbOf(col, r, g, b);
+            double t = num("time");
+            props.push_back({23, intToStr(ch)});
+            props.push_back({7, intToStr(r)});
+            props.push_back({8, intToStr(g)});
+            props.push_back({9, intToStr(b)});
+            props.push_back({10, fmtNum(t)});
+        } else if (nm == "spawn") {
+            int g = asGroup(bound["group"].v, bound["group"].line, bound["group"].col);
+            double d = num("delay");
+            props.push_back({51, intToStr(g)});
+            props.push_back({63, fmtNum(d)});
+            p.trigGroup = g;
+        } else if (nm == "zoom") {
+            double s = num("scale"), t = num("time");
+            props.push_back({371, fmtNum(s)});
+            props.push_back({10, fmtNum(t)});
+        }
+
+        if (bound.count("group") && (nm == "pulse" || nm == "shake" || nm == "color_trigger" || nm == "zoom")) {
+            int gid = asGroup(bound["group"].v, bound["group"].line, bound["group"].col);
+            if (std::find(groups.begin(), groups.end(), gid) == groups.end()) groups.push_back(gid);
+        }
+        if (bound.count("spawn") && asBool(bound["spawn"].v, bound["spawn"].line, bound["spawn"].col, "spawn")) {
+            props.push_back({62, "1"});
+        }
+        if (bound.count("touch") && asBool(bound["touch"].v, bound["touch"].line, bound["touch"].col, "touch")) {
+            props.push_back({11, "1"});
+        }
+        p.id = def.id; p.x = at * GRID + 15; p.y = gy * GRID + 15; p.props = props; p.groups = groups;
+        objs_.push_back(p);
+    }
+
+    void markSpawned() {
+        std::set<int> spawned;
+        for (auto& o : objs_) if (o.trigger && o.trigType == "spawn") spawned.insert(o.trigGroup);
+        if (spawned.empty()) return;
+        for (auto& o : objs_) {
+            if (!o.trigger) continue;
+            bool hit = false;
+            for (int g : o.groups) if (spawned.count(g)) hit = true;
+            if (!hit) continue;
+            bool has = false;
+            for (auto& kv : o.props) if (kv.first == 62) has = true;
+            if (!has) o.props.push_back({62, "1"});
+        }
+    }
+
+    std::string header() const {
+        auto chan = [](int cid, const std::string& c) {
+            int r, g, b; rgbOf(c, r, g, b);
+            return "1_" + intToStr(r) + "_2_" + intToStr(g) + "_3_" + intToStr(b) + "_11_255_12_255_13_255_4_-1_6_" + intToStr(cid) + "_7_1_15_1_18_0_8_1|";
+        };
+        std::string colors = chan(1000, bg_) + chan(1001, ground_);
+        colors += chan(1002, line_ ? *line_ : "#FFFFFF");
+        colors += chan(1004, "#FFFFFF");
+        for (auto& kv : channels_) colors += chan(kv.first, kv.second);
+        if (!channels_.count(1)) colors += chan(1, "#FFFFFF");
+        std::vector<std::string> parts = {
+            "kS38", colors,
+            "kA13", "0", "kA15", "0", "kA16", "0", "kA14", "",
+            "kA6", "0", "kA7", "0", "kA25", "0", "kA17", "0", "kA18", "0",
+            "kS39", "0", "kA2", "0", "kA3", "0", "kA8", "0",
+            "kA4", intToStr(speed_),
+            "kA9", "0", "kA10", "0", "kA22", "0",
+            "kA27", "1", "kA40", "1", "kA41", "1", "kA42", "1",
+            "kA31", "1", "kA32", "1", "kA33", "1", "kA34", "0",
+            "kA37", "1", "kA38", "1", "kA39", "1", "kA43", "0",
+        };
+        if (song_) { parts.push_back("kA1"); parts.push_back(intToStr(song_)); }
+        std::string s;
+        for (size_t i = 0; i < parts.size(); i++) { if (i) s += ","; s += parts[i]; }
+        return s;
+    }
+
+    CompileResult result() const {
+        CompileResult r;
+        r.ok = true;
+        r.levelName = levelName_;
+        r.headerString = header();
+        int trig = 0;
+        for (auto& o : objs_) {
+            r.objectsString += o.toString() + ";";
+            if (o.trigger) trig++;
+        }
+        r.fullLevelString = r.headerString + ";" + r.objectsString;
+        r.triggerCount = trig;
+        r.objectCount = static_cast<int>(objs_.size()) - trig;
+        r.groupCount = static_cast<int>(groupIds_.size());
+        return r;
+    }
+};
+
+}  // namespace
+
+std::string CompileResult::formattedError() const {
+    if (ok) return "";
+    return "GDC+ error at line " + std::to_string(errorLine) + ", column " + std::to_string(errorCol) + ": " + errorMessage;
+}
+
+CompileResult compile(const std::string& source) {
+    try {
+        Program prog = Parser(tokenize(source)).parse();
+        return Compiler(std::move(prog)).compile();
+    } catch (const GDCError& e) {
+        CompileResult r;
+        r.ok = false;
+        r.errorMessage = e.message;
+        r.errorLine = e.line;
+        r.errorCol = e.col;
+        return r;
+    }
+}
+
+}  // namespace gdc
