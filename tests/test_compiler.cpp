@@ -51,7 +51,11 @@ int main() {
         {"trigger_showcase", 76, 13, 4},
         {"wave_corridor", 130, 4, 1},
     };
-    for (auto& ex : examples) {
+    bool haveExamples = std::ifstream(root + "/examples/neon_staircase.gdc").good() &&
+                        std::ifstream(root + "/gdcplus.py").good();
+    if (!haveExamples) {
+        std::cout << "skip: GDC+ reference examples not found at " << root << "\n";
+    } else for (auto& ex : examples) {
         std::string file = root + "/examples/" + ex.name + ".gdc";
         auto r = gdc::compile(readFile(file));
         std::string py = pythonCompile(file, std::string("/tmp/gdc_py_") + ex.name + ".txt");
@@ -130,6 +134,18 @@ int main() {
         check(r.ok && r.headerString.find("kA4,2") != std::string::npos, "speed 2x -> kA4,2");
         check(r.ok && r.headerString.find("kA1,4") != std::string::npos, "song -> kA1,4");
         check(r.ok && r.headerString.find("_6_2_7_1") != std::string::npos, "color2 channel in header");
+        check(r.ok && r.fullLevelString.find(';') != std::string::npos, "full level string has a header/object separator");
+        check(r.ok && r.headerString.rfind("kS38,", 0) == 0, "header starts with kS38");
+    }
+    // chess-engine style header: custom dark BG must be present so GD does not
+    // fall back to the default blue background.
+    {
+        auto r = gdc::compile("level \"GDC+ Chess Engine\" { speed: 1x; bg: #1A120C; ground: #2A1C12; }\n"
+                              "block(0, 0);\nmove(at: 1, group: 1, dy: 1);\n");
+        check(r.ok && r.objectCount == 1 && r.triggerCount == 1, "chess-style snippet compiles blocks and triggers");
+        check(r.ok && r.headerString.find("1_26_2_18_3_12_") != std::string::npos, "custom bg #1A120C is written into kS38");
+        check(r.ok && r.objectsString.find("1,1,2,15,3,15;") != std::string::npos, "chess-style snippet emits a block");
+        check(r.ok && r.objectsString.find("1,901,2,") != std::string::npos, "chess-style snippet emits a move trigger");
     }
     // errors carry line and column
     {
