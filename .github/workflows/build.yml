@@ -25,11 +25,15 @@ jobs:
           sudo apt-get install -y zlib1g-dev
           g++ -std=c++20 -O2 -Wall -Wextra -Wconversion -Werror -Isrc tests/test_compiler.cpp src/gdc_compiler.cpp src/level_pack.cpp -lz -pthread -o /tmp/test_compiler
           /tmp/test_compiler
+          g++ -std=c++20 -O2 -Wall -Wextra -Wconversion -Werror -Isrc tests/test_android_exceptions.cpp src/gdc_compiler.cpp -pthread -o /tmp/test_android_exceptions
+          /tmp/test_android_exceptions
 
       - name: ASan + UBSan compiler / packer tests
         run: |
           g++ -std=c++20 -O1 -g -Wall -Wextra -Wconversion -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc tests/test_compiler.cpp src/gdc_compiler.cpp src/level_pack.cpp -lz -pthread -o /tmp/test_compiler_san
           ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 /tmp/test_compiler_san
+          g++ -std=c++20 -O1 -g -Wall -Wextra -Wconversion -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc tests/test_android_exceptions.cpp src/gdc_compiler.cpp -pthread -o /tmp/test_android_exceptions_san
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 /tmp/test_android_exceptions_san
 
       - name: 32-bit compiler / packer tests
         run: |
@@ -38,6 +42,8 @@ jobs:
           sudo apt-get install -y gcc-multilib g++-multilib zlib1g-dev:i386
           g++ -std=c++20 -O2 -m32 -Wall -Wextra -Wconversion -Werror -Isrc tests/test_compiler.cpp src/gdc_compiler.cpp src/level_pack.cpp -lz -pthread -o /tmp/test_compiler_32
           /tmp/test_compiler_32
+          g++ -std=c++20 -O2 -m32 -Wall -Wextra -Wconversion -Werror -Isrc tests/test_android_exceptions.cpp src/gdc_compiler.cpp -pthread -o /tmp/test_android_exceptions_32
+          /tmp/test_android_exceptions_32
 
       - name: chess.GDC compile + pack on a 256KB stack
         run: |
