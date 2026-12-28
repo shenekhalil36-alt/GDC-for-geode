@@ -265,6 +265,10 @@ int main() {
         check(r.ok && !packedTimed.empty(), "examples/chess.GDC packs for the Convert benchmark");
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_UNDEFINED__)
         constexpr double kChessBudgetMs = 2000.0;
+#elif !defined(__OPTIMIZE__)
+        // -O0 on a slow runner has exceeded 250 ms (measured 279.8 ms). Keep the
+        // tight budget for optimized builds and give unoptimized runs room.
+        constexpr double kChessBudgetMs = 1500.0;
 #else
         constexpr double kChessBudgetMs = 250.0;
 #endif

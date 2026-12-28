@@ -3,12 +3,17 @@
 // Adds a circular "+" button to the My Levels browser.
 // The button opens a popup where you can pick a .GDC file or write GDC+ code in
 // the built-in Code Editor, choose one of your local levels (or a new one),
-// choose Replace / Append, and press "Convert & Export".
+// choose Replace / Append, and press "Place in Level".
 // The embedded GDC+ compiler (gdc_compiler.cpp) turns the code into Geometry Dash
-// blocks and triggers, which are written into the chosen level.
+// object and trigger strings. The mod then opens GD's editor and places those
+// objects with LevelEditorLayer::createObjectsFromString. It never reads or
+// writes GJGameLevel::m_levelString.
 
 #include <Geode/Geode.hpp>
 #include <Geode/modify/LevelBrowserLayer.hpp>
+#include <Geode/modify/LevelEditorLayer.hpp>
+#include <Geode/binding/GJEffectManager.hpp>
+#include <Geode/binding/LevelSettingsObject.hpp>
 #include <Geode/ui/BasedButtonSprite.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
@@ -19,10 +24,10 @@
 #include <Geode/loader/Loader.hpp>  // queueInMainThread (Geode 6.2.0)
 
 #include "gdc_compiler.hpp"
-#include "level_pack.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -45,6 +50,7 @@ constexpr size_t kMaxAlertChars = 700;
 constexpr size_t kMaxInputChars = 240;
 constexpr size_t kMaxLabelChars = 80;
 constexpr size_t kConvertStackBytes = 2u * 1024u * 1024u;
+constexpr int kPlaceBatchObjects = 250;
 
 constexpr char const* kStarterTemplate =
     "level \"My GDC Level\" {\n"
@@ -89,32 +95,6 @@ std::string levelNameOf(GJGameLevel* level) {
     std::string name = level->m_levelName;
     if (name.empty()) return "Unnamed";
     return truncateForUi(std::move(name), kMaxLabelChars);
-}
-
-// Counts the object entries ("...;") after the level header.
-// Walks the string in place so a 200 KB chess level never allocates one
-// substring per object on Android32.
-int countObjects(std::string const& levelString) {
-    auto headerEnd = levelString.find(';');
-    if (headerEnd == std::string::npos) return 0;
-    int count = 0;
-    size_t start = headerEnd + 1;
-    while (start < levelString.size()) {
-        auto end = levelString.find(';', start);
-        size_t stop = end == std::string::npos ? levelString.size() : end;
-        bool nonempty = false;
-        for (size_t i = start; i < stop; i++) {
-            char c = levelString[i];
-            if (c != ' ' && c != '\t' && c != '\r' && c != '\n') {
-                nonempty = true;
-                break;
-            }
-        }
-        if (nonempty) count++;
-        if (end == std::string::npos) break;
-        start = end + 1;
-    }
-    return count;
 }
 
 std::vector<GJGameLevel*> localLevels() {
@@ -172,55 +152,78 @@ bool isBlank(std::string const& source) {
     return source.find_first_not_of(" \t\r\n") == std::string::npos;
 }
 
-bool looksLikeLevelString(std::string const& value) {
-    return gdc::looksLikeLevelString(value);
+int parseIntPrefix(std::string const& text, int fallback) {
+    if (text.empty()) return fallback;
+    char* end = nullptr;
+    long value = std::strtol(text.c_str(), &end, 10);
+    if (end == text.c_str()) return fallback;
+    return static_cast<int>(value);
 }
 
-// GD 2.2091 / Geode 6.2.0 Android32 + Android64:
-// Packing and unpacking always use the standalone C++ gzip + URL-safe Base64
-// path so Convert never calls GD's closed-source ZipUtils compressor.
-std::string unpackLevelString(std::string const& stored) {
-    try {
-        if (stored.empty()) return {};
-        if (looksLikeLevelString(stored) && stored.find("H4sI") != 0) return stored;
+// Header is comma-separated key,value pairs from gdc::compile (kA22, kA4, kS38, ...).
+struct HeaderSettings {
+    bool platformer = false;
+    bool hasSpeed = false;
+    int speed = 0;
+    bool hasSong = false;
+    int songId = 0;
+    std::string colors;
+};
 
-        // Pure C++ zlib + Base64 first. Zero ZipUtils calls for packed H4sI strings
-        // and for already-unpacked GD level data.
-        if (auto unpacked = gdc::unpackPackedLevelString(stored); !unpacked.empty()) return unpacked;
-
-        // Do not call ZipUtils::decompressString here. Convert must stay on the
-        // standalone C++ unpacker so Android never enters GD's closed compressor.
-        return {};
-    } catch (...) {
-        return {};
-    }
-}
-
-std::string packLevelString(std::string const& raw) {
-    try {
-        return gdc::packLevelString(raw);
-    } catch (...) {
-        return {};
-    }
-}
-
-void persistLocalLevels() {
-    try {
-        if (auto manager = LocalLevelManager::get()) {
-            // Geode 6.2.0 / GD 2.2091: GManager, LocalLevelManager, GameLevelManager
-            // and GJGameLevel are [[link(android)]] on both Android32 and Android64.
-            // LocalLevelManager inherits GManager::save(bool); there is no 0-arg
-            // LocalLevelManager::save. save(false) is the synchronous path PR #9 used
-            // successfully on this Android device. AppDelegate::trySaveGame is a
-            // full-game save and is not required to persist CCLocalLevels.dat.
-            bool saved = manager->save(false);
-            geode::log::info("[GD Code+] save-done ok={}", saved);
-        } else {
-            geode::log::info("[GD Code+] save-done missing LocalLevelManager");
+HeaderSettings parseHeaderSettings(std::string const& header) {
+    HeaderSettings settings;
+    size_t i = 0;
+    while (i < header.size()) {
+        auto comma = header.find(',', i);
+        if (comma == std::string::npos) break;
+        std::string key = header.substr(i, comma - i);
+        auto next = header.find(',', comma + 1);
+        std::string value = next == std::string::npos
+            ? header.substr(comma + 1)
+            : header.substr(comma + 1, next - comma - 1);
+        if (key == "kA22") settings.platformer = value == "1";
+        else if (key == "kA4") {
+            settings.hasSpeed = true;
+            settings.speed = parseIntPrefix(value, 0);
+        } else if (key == "kA1") {
+            settings.hasSong = true;
+            settings.songId = parseIntPrefix(value, 0);
+        } else if (key == "kS38") {
+            settings.colors = value;
         }
-    } catch (...) {
-        geode::log::info("[GD Code+] save-done threw");
+        if (next == std::string::npos) break;
+        i = next + 1;
     }
+    return settings;
+}
+
+// Plain data only. Set on the main thread after compile, consumed by LevelEditorLayer::init.
+// The level pointer is retained until the placement runs so a new level cannot be freed
+// before Geometry Dash's editor takes it.
+struct PendingPlacement {
+    bool active = false;
+    GJGameLevel* level = nullptr;
+    std::string objectsString;
+    std::string colorString;
+    std::string sourceName;
+    bool replace = true;
+    bool platformer = false;
+    bool hasSpeed = false;
+    int speed = 0;
+    bool hasSong = false;
+    int songId = 0;
+    int objectCount = 0;
+    int triggerCount = 0;
+    int groupCount = 0;
+};
+
+PendingPlacement g_pending;
+std::string g_placeSummary;
+
+void clearPending() {
+    GJGameLevel* level = g_pending.level;
+    g_pending = {};
+    if (level) level->release();
 }
 
 std::vector<std::string> splitLines(std::string const& code) {
@@ -830,10 +833,11 @@ protected:
     std::string m_sourceLabel;
     std::string m_filePath;
     std::vector<Ref<GJGameLevel>> m_levels;
-    Ref<GJGameLevel> m_convertLevel;
+    Ref<GJGameLevel> m_placeLevel;
     bool m_closed = false;
-    bool m_converting = false;
-    bool m_convertCreated = false;
+    bool m_placing = false;
+    bool m_placeNew = false;
+    bool m_placeReplace = true;
     // Keeps the file picker task alive; cancelled automatically when the popup closes.
     async::TaskHolder<file::PickResult> m_pickTask;
 
@@ -845,7 +849,7 @@ protected:
 
     // Builds the popup contents (Geode v6 Popup has no setup() hook, so create() calls this after init).
     bool setup() {
-        this->setTitle("GD Code+ v1.1.0");
+        this->setTitle("GD Code+ v1.2.0");
         if (!m_buttonMenu || !m_mainLayer) return false;
 
         // m_buttonMenu covers the whole popup; anchor it bottom-left so positions
@@ -955,8 +959,8 @@ protected:
             m_mainLayer->addChild(m_modeLabel);
         }
 
-        // --- 4. Convert & Export --------------------------------------------
-        auto convertSpr = ButtonSprite::create("Convert & Export", "goldFont.fnt", "GJ_button_01.png", .9f);
+        // --- 4. Place in Level ----------------------------------------------
+        auto convertSpr = ButtonSprite::create("Place in Level", "goldFont.fnt", "GJ_button_01.png", .9f);
         if (!convertSpr) return false;
         convertSpr->setScale(.8f);
         auto convertBtn = CCMenuItemSpriteExtra::create(convertSpr, this, menu_selector(GDCodePlusPopup::onConvert));
@@ -1024,7 +1028,7 @@ protected:
     void refreshMode() {
         if (m_modeSprite) m_modeSprite->setString(m_replace ? "Replace Level" : "Append to Level");
         if (m_modeLabel) {
-            m_modeLabel->setString(m_replace ? "Level objects are replaced\nby the GDC+ level"
+            m_modeLabel->setString(m_replace ? "Existing objects are cleared,\nthen the GDC+ objects are placed"
                                              : "GDC+ blocks & triggers are\nadded after existing objects");
         }
     }
@@ -1087,7 +1091,7 @@ protected:
         if (!picked) return;  // cancelled
 
         logPhase("pick-done");
-        // Keep the Android SAF / temp path as a plain string. Convert never
+        // Keep the Android SAF / temp path as a plain string. Placement never
         // needs std::filesystem::path, and constructing one from a content URI
         // is unnecessary work on the UI thread.
         auto path = picked->string();
@@ -1106,7 +1110,7 @@ protected:
 
         m_filePath = path;
         m_code = stripUtf8Bom(normalizeNewlines(std::move(source)));
-        // Keep the picked file in memory for Convert & Export. Do not write a
+        // Keep the picked file in memory for Place in Level. Do not write a
         // 232 KB chess.GDC (or any picked file) into saved.json on the main thread.
         auto name = truncateForUi(fileNameOfPath(path), 40);
         if (name.empty() || looksLikeUriPath(path)) name = "GDC file";
@@ -1115,74 +1119,73 @@ protected:
         refreshFileLabel();
     }
 
-    struct ConvertJob {
+    struct PlaceJob {
         std::string code;
-        std::string existing;
         std::string sourceName;
-        bool replace = true;
-        bool created = false;
     };
 
-    struct ConvertOutcome {
+    struct PlaceOutcome {
         bool ok = false;
         bool compileError = false;
         std::string errorTitle;
         std::string errorText;
-        std::string packed;
-        std::string unpacked;
+        std::string objectsString;
+        std::string colorString;
         std::string levelName;
+        std::string sourceName;
+        bool platformer = false;
+        bool hasSpeed = false;
+        int speed = 0;
+        bool hasSong = false;
+        int songId = 0;
         int objectCount = 0;
         int triggerCount = 0;
         int groupCount = 0;
-        int totalObjects = 0;
-        bool replace = true;
-        bool created = false;
-        std::string sourceName;
     };
 
     void onConvert(CCObject*) {
-        if (m_converting) return;
-        m_converting = true;
+        if (m_placing) return;
+        m_placing = true;
         try {
-            startConvert();
+            startPlace();
         } catch (std::exception const& e) {
-            m_converting = false;
-            m_convertLevel = nullptr;
-            showAlert("GD Code+", std::string("Convert & Export failed:\n") + sanitizeAlertText(e.what()));
+            m_placing = false;
+            m_placeLevel = nullptr;
+            showAlert("GD Code+", std::string("Place in Level failed:\n") + sanitizeAlertText(e.what()));
         } catch (...) {
-            m_converting = false;
-            m_convertLevel = nullptr;
-            showAlert("GD Code+", "Convert & Export failed with an unexpected error. The level was not changed.");
+            m_placing = false;
+            m_placeLevel = nullptr;
+            showAlert("GD Code+", "Place in Level failed with an unexpected error. The level was not changed.");
         }
     }
 
-    struct ConvertThreadState {
-        ConvertJob job;
-        ConvertOutcome outcome;
+    struct PlaceThreadState {
+        PlaceJob job;
+        PlaceOutcome outcome;
         GDCodePlusPopup* popup = nullptr;
     };
 
-    static void* convertThreadMain(void* raw) {
-        auto* state = static_cast<ConvertThreadState*>(raw);
+    static void* placeThreadMain(void* raw) {
+        auto* state = static_cast<PlaceThreadState*>(raw);
         try {
-            state->outcome = runConvertJob(state->job);
+            state->outcome = runPlaceJob(state->job);
         } catch (...) {
             state->outcome.ok = false;
             state->outcome.errorTitle = "GD Code+";
-            state->outcome.errorText = "Convert & Export failed with an unexpected error. The level was not changed.";
+            state->outcome.errorText = "Place in Level failed with an unexpected error. The level was not changed.";
         }
         queueInMainThread([state]() {
             auto* popup = state->popup;
-            ConvertOutcome outcome = std::move(state->outcome);
+            PlaceOutcome outcome = std::move(state->outcome);
             delete state;
             if (!popup) return;
             try {
-                popup->finishConvert(std::move(outcome));
+                popup->finishPlace(std::move(outcome));
             } catch (...) {
-                popup->m_converting = false;
-                popup->m_convertLevel = nullptr;
+                popup->m_placing = false;
+                popup->m_placeLevel = nullptr;
                 if (!popup->m_closed) {
-                    showAlert("GD Code+", "Convert & Export failed with an unexpected error. The level was not changed.");
+                    showAlert("GD Code+", "Place in Level failed with an unexpected error. The level was not changed.");
                 }
             }
             popup->release();
@@ -1190,67 +1193,41 @@ protected:
         return nullptr;
     }
 
-    // Compile + gzip/base64 run on a dedicated 2 MB pthread that never touches
-    // Cocos2d / GD objects. CCObject::retain/release stay on the main thread:
-    // the popup is retained here, and the worker only copies plain strings.
-    void startConvert() {
-        logPhase("convert-start");
+    // Compile runs on a dedicated 2 MB pthread that never touches Cocos2d / GD objects.
+    // The worker only sees the .GDC source. Level lookup and editor placement stay on
+    // the main thread, and this path never reads m_levelString.
+    void startPlace() {
+        logPhase("place-start");
         if (isBlank(m_code)) {
-            m_converting = false;
+            m_placing = false;
             showTaggedAlert("GD Code+", "Pick a <cy>.GDC</c> file or write code in the <cg>Code Editor</c> first.");
             return;
         }
         if (m_code.size() > kMaxSourceBytes) {
-            m_converting = false;
-            showAlert("GD Code+", "That GDC+ source is too large to convert.");
+            m_placing = false;
+            showAlert("GD Code+", "That GDC+ source is too large to place.");
             return;
         }
 
-        logPhase("level-resolve");
-        Ref<GJGameLevel> level;
-        bool created = false;
-        if (m_index < 0) {
-            auto* manager = GameLevelManager::sharedState();
-            if (!manager) {
-                m_converting = false;
-                showAlert("GD Code+", "Geometry Dash could not create a new level right now.");
+        m_placeNew = m_index < 0;
+        m_placeReplace = m_replace || m_placeNew;
+        m_placeLevel = nullptr;
+        if (!m_placeNew) {
+            reloadLevels();
+            if (m_index >= 0 && m_index < static_cast<int>(m_levels.size())) m_placeLevel = m_levels[m_index];
+            if (!m_placeLevel) {
+                m_placing = false;
+                showAlert("GD Code+", "That level could not be found. Please choose another level.");
+                refreshLevels();
                 return;
             }
-            level = manager->createNewLevel();
-            created = true;
-        } else {
-            reloadLevels();
-            if (m_index < static_cast<int>(m_levels.size())) level = m_levels[m_index];
-        }
-        if (!level) {
-            m_converting = false;
-            showAlert("GD Code+", "That level could not be found. Please choose another level.");
-            refreshLevels();
-            return;
         }
 
-        ConvertJob job;
+        PlaceJob job;
         job.code = m_code;
-        job.created = created;
-        job.replace = m_replace || created;
         job.sourceName = m_sourceLabel.empty() ? "GDC+ code" : truncateForUi(m_sourceLabel, 40);
 
-        if (!job.replace) {
-            std::string stored = level->m_levelString;
-            if (!stored.empty()) {
-                job.existing = unpackLevelString(stored);
-                if (job.existing.empty()) {
-                    m_converting = false;
-                    showAlert("GD Code+", "The chosen level's data could not be read, so nothing was changed.");
-                    return;
-                }
-            }
-        }
-
-        m_convertLevel = level;
-        m_convertCreated = created;
-
-        auto* state = new ConvertThreadState();
+        auto* state = new PlaceThreadState();
         state->job = std::move(job);
         state->popup = this;
         this->retain();
@@ -1260,107 +1237,103 @@ protected:
         pthread_attr_setstacksize(&attr, kConvertStackBytes);
         pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
         pthread_t thread{};
-        int started = pthread_create(&thread, &attr, &GDCodePlusPopup::convertThreadMain, state);
+        int started = pthread_create(&thread, &attr, &GDCodePlusPopup::placeThreadMain, state);
         pthread_attr_destroy(&attr);
         if (started != 0) {
             this->release();
             delete state;
-            m_converting = false;
-            m_convertLevel = nullptr;
-            showAlert("GD Code+", "Convert & Export could not start a worker thread.");
+            m_placing = false;
+            m_placeLevel = nullptr;
+            showAlert("GD Code+", "Place in Level could not start a worker thread.");
             return;
         }
         logPhase("compile-start");
     }
 
-    void finishConvert(ConvertOutcome outcome) {
-        m_converting = false;
-        Ref<GJGameLevel> level = m_convertLevel;
-        bool created = m_convertCreated;
-        m_convertLevel = nullptr;
+    void finishPlace(PlaceOutcome outcome) {
+        m_placing = false;
+        Ref<GJGameLevel> selected = m_placeLevel;
+        bool created = m_placeNew;
+        bool replace = m_placeReplace;
+        m_placeLevel = nullptr;
+
+        if (m_closed) return;
 
         if (!outcome.ok) {
             logPhase("alert-show");
-            if (!m_closed) {
-                if (outcome.compileError) {
-                    showTaggedAlert(outcome.errorTitle.empty() ? "GDC+ Error" : outcome.errorTitle.c_str(), outcome.errorText);
-                } else {
-                    showAlert(outcome.errorTitle.empty() ? "GD Code+" : outcome.errorTitle.c_str(), outcome.errorText);
-                }
+            if (outcome.compileError) {
+                showTaggedAlert(outcome.errorTitle.empty() ? "GDC+ Error" : outcome.errorTitle.c_str(), outcome.errorText);
+            } else {
+                showAlert(outcome.errorTitle.empty() ? "GD Code+" : outcome.errorTitle.c_str(), outcome.errorText);
             }
             return;
         }
         logPhase("compile-done");
-        logPhase("pack-done");
 
-        if (!level) {
-            if (!m_closed) {
-                showAlert("GD Code+", "That level could not be found. Please choose another level.");
-                refreshLevels();
-            }
-            return;
-        }
-
-        if (created && !outcome.levelName.empty()) {
-            level->m_levelName = truncateForUi(outcome.levelName, kMaxLabelChars);
-        }
-
-        logPhase("level-write");
-        std::string previous = level->m_levelString;
-        level->m_levelString = outcome.packed;
-        if (gdc::unpackPackedLevelString(level->m_levelString) != outcome.unpacked) {
-            level->m_levelString = previous;
-            if (!m_closed) {
-                showAlert("GD Code+", "The converted level could not be stored in a form Geometry Dash can open.");
-            }
-            return;
-        }
-
-        // Geode 6.2.0 Android32/64 reconstructs setObjectCount as m_objectCount = n.
-        // Write the SeedValueRSV field directly so Convert never depends on an
-        // out-of-line stub. refreshLevels already reads this field successfully.
-        level->m_objectCount = outcome.totalObjects;
-        level->m_levelType = GJLevelType::Editor;
-        level->m_isEditable = true;
-        level->m_levelNotDownloaded = false;
-        level->m_dontSave = false;
-        // GJGameLevel::levelWasAltered() is Windows-inline only. Android32/64
-        // have no reconstructed body, so write the same flags directly.
-        level->m_isVerified = false;
-        level->m_isVerifiedRaw = false;
-        level->m_isUploaded = false;
-        level->m_hasBeenModified = true;
-
-        logPhase("save-start");
-        persistLocalLevels();
-
-        if (m_closed) return;
-
-        std::string target = sanitizeAlertText(levelNameOf(level.data()));
-        std::string sourceName = sanitizeAlertText(outcome.sourceName.empty() ? "GDC+ code" : outcome.sourceName);
-        logPhase("alert-show");
-        showTaggedAlert("GD Code+", fmt::format(
-            "Converted <cy>{}</c> into <cg>{}</c>{}.\n\n"
-            "<cg>{}</c> blocks and <cg>{}</c> triggers {} ({} groups).\n"
-            "The level now has <cy>{}</c> objects.",
-            sourceName, target, created ? " (new level)" : "",
-            outcome.objectCount, outcome.triggerCount,
-            outcome.replace ? "written" : "added", outcome.groupCount,
-            static_cast<int>(level->m_objectCount)));
-
+        GJGameLevel* level = nullptr;
         if (created) {
-            reloadLevels();
-            for (size_t i = 0; i < m_levels.size(); i++) {
-                if (m_levels[i].data() == level.data()) { m_index = static_cast<int>(i); break; }
+            auto* manager = GameLevelManager::sharedState();
+            if (!manager) {
+                showAlert("GD Code+", "Geometry Dash could not create a new level right now.");
+                return;
             }
+            level = manager->createNewLevel();
+            if (level && !outcome.levelName.empty()) {
+                level->m_levelName = truncateForUi(outcome.levelName, kMaxLabelChars);
+            }
+        } else {
+            level = selected.data();
         }
-        refreshLevels();
+        if (!level) {
+            showAlert("GD Code+", "That level could not be found. Please choose another level.");
+            refreshLevels();
+            return;
+        }
+
+        clearPending();
+        g_pending.active = true;
+        g_pending.level = level;
+        level->retain();
+        g_pending.objectsString = std::move(outcome.objectsString);
+        g_pending.colorString = std::move(outcome.colorString);
+        g_pending.sourceName = outcome.sourceName.empty() ? "GDC+ code" : outcome.sourceName;
+        g_pending.replace = replace;
+        g_pending.platformer = outcome.platformer;
+        g_pending.hasSpeed = outcome.hasSpeed;
+        g_pending.speed = outcome.speed;
+        g_pending.hasSong = outcome.hasSong;
+        g_pending.songId = outcome.songId;
+        g_pending.objectCount = outcome.objectCount;
+        g_pending.triggerCount = outcome.triggerCount;
+        g_pending.groupCount = outcome.groupCount;
+
+        logPhase("editor-open");
+        auto* director = CCDirector::sharedDirector();
+        if (!director) {
+            clearPending();
+            showAlert("GD Code+", "Geometry Dash could not open the editor right now.");
+            return;
+        }
+        // Geode 6.2.0 Android32/64: LevelEditorLayer::scene(GJGameLevel*, bool) is
+        // [[link(android)]]. Calling it runs LevelEditorLayer::init, which places
+        // the pending objects before this scene is shown.
+        auto* editorScene = LevelEditorLayer::scene(level, false);
+        if (!editorScene) {
+            clearPending();
+            showAlert("GD Code+", "Geometry Dash could not open the editor right now.");
+            return;
+        }
+        auto* fade = CCTransitionFade::create(0.5f, editorScene);
+        if (!fade) {
+            clearPending();
+            showAlert("GD Code+", "Geometry Dash could not open the editor right now.");
+            return;
+        }
+        director->replaceScene(fade);
     }
 
-    static ConvertOutcome runConvertJob(ConvertJob const& job) {
-        ConvertOutcome outcome;
-        outcome.replace = job.replace;
-        outcome.created = job.created;
+    static PlaceOutcome runPlaceJob(PlaceJob const& job) {
+        PlaceOutcome outcome;
         outcome.sourceName = job.sourceName;
         try {
             auto compiled = gdc::compile(job.code);
@@ -1373,50 +1346,27 @@ protected:
                 return outcome;
             }
 
-            std::string result;
-            if (job.replace || job.existing.empty()) {
-                result = compiled.fullLevelString;
-            } else {
-                result = job.existing;
-                if (result.find(';') == std::string::npos) result += ';';
-                if (!result.empty() && result.back() != ';') result += ';';
-                result += compiled.objectsString;
-            }
-
-            if (!looksLikeLevelString(result) || result.find(';') == std::string::npos) {
-                outcome.errorTitle = "GD Code+";
-                outcome.errorText = "The converted level data was incomplete, so nothing was written.";
-                return outcome;
-            }
-
-            std::string packed = packLevelString(result);
-            if (packed.empty()) {
-                outcome.errorTitle = "GD Code+";
-                outcome.errorText = "The converted level could not be saved (compression failed).";
-                return outcome;
-            }
-            if (gdc::unpackPackedLevelString(packed) != result) {
-                outcome.errorTitle = "GD Code+";
-                outcome.errorText = "The converted level could not be stored in a form Geometry Dash can open.";
-                return outcome;
-            }
-
+            auto header = parseHeaderSettings(compiled.headerString);
             outcome.ok = true;
-            outcome.packed = std::move(packed);
-            outcome.unpacked = std::move(result);
+            outcome.objectsString = std::move(compiled.objectsString);
+            outcome.colorString = std::move(header.colors);
             outcome.levelName = compiled.levelName;
+            outcome.platformer = header.platformer;
+            outcome.hasSpeed = header.hasSpeed;
+            outcome.speed = header.speed;
+            outcome.hasSong = header.hasSong;
+            outcome.songId = header.songId;
             outcome.objectCount = compiled.objectCount;
             outcome.triggerCount = compiled.triggerCount;
             outcome.groupCount = compiled.groupCount;
-            outcome.totalObjects = countObjects(outcome.unpacked);
             return outcome;
         } catch (std::exception const& e) {
             outcome.errorTitle = "GD Code+";
-            outcome.errorText = std::string("Convert & Export failed:\n") + sanitizeAlertText(e.what());
+            outcome.errorText = std::string("Place in Level failed:\n") + sanitizeAlertText(e.what());
             return outcome;
         } catch (...) {
             outcome.errorTitle = "GD Code+";
-            outcome.errorText = "Convert & Export failed with an unexpected error. The level was not changed.";
+            outcome.errorText = "Place in Level failed with an unexpected error. The level was not changed.";
             return outcome;
         }
     }
@@ -1435,6 +1385,130 @@ public:
         }
         delete ret;
         return nullptr;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Editor placement
+// Geode 6.2.0 / GD 2.2091, [[link(android)]] on Android32 and Android64:
+//   LevelEditorLayer::init(GJGameLevel*, bool)
+//   LevelEditorLayer::removeAllObjects()
+//   LevelEditorLayer::createObjectsFromString(std::string const&, bool, bool)
+//   LevelEditorLayer::updateOptions()
+//   LevelSettingsObject::m_platformerMode, m_startSpeed, m_effectManager
+//   GJEffectManager::setupFromString(std::string)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+bool chunkHasObject(std::string const& chunk) {
+    for (char c : chunk) {
+        if (c != ';' && c != ' ' && c != '\t' && c != '\r' && c != '\n') return true;
+    }
+    return false;
+}
+
+bool placeObjectBatches(LevelEditorLayer* editor, std::string const& objects) {
+    if (!editor || objects.empty()) return true;
+    auto placeChunk = [&](size_t from, size_t to) -> bool {
+        if (to <= from) return true;
+        std::string chunk = objects.substr(from, to - from);
+        if (!chunkHasObject(chunk)) return true;
+        if (chunk.back() != ';') chunk.push_back(';');
+        return editor->createObjectsFromString(chunk, true, true) != nullptr;
+    };
+
+    size_t batchStart = 0;
+    int count = 0;
+    for (size_t i = 0; i < objects.size(); i++) {
+        if (objects[i] != ';') continue;
+        count++;
+        bool last = i + 1 >= objects.size();
+        if (count >= kPlaceBatchObjects || last) {
+            if (!placeChunk(batchStart, i + 1)) return false;
+            batchStart = i + 1;
+            count = 0;
+        }
+    }
+    if (batchStart < objects.size() && !placeChunk(batchStart, objects.size())) return false;
+    return true;
+}
+
+void applyPendingPlacement(LevelEditorLayer* editor, GJGameLevel* level) {
+    if (!g_pending.active || !editor) return;
+
+    // Consume before doing any work so a re-entrant init cannot place twice.
+    PendingPlacement job = std::move(g_pending);
+    g_pending = {};
+    struct LevelRelease {
+        GJGameLevel* level = nullptr;
+        ~LevelRelease() {
+            if (level) level->release();
+        }
+    } hold;
+    hold.level = job.level;
+    job.level = nullptr;
+    if (hold.level != nullptr && hold.level != level) {
+        geode::log::info("[GD Code+] pending placement did not match the opened level");
+        return;
+    }
+
+    try {
+        if (!editor->m_objects) {
+            g_placeSummary = "Geometry Dash could not place the objects in the editor.";
+            geode::log::info("[GD Code+] place-done missing object list");
+            return;
+        }
+        if (job.replace && editor->m_objects->count() > 0) {
+            editor->removeAllObjects();
+        }
+        if (editor->m_levelSettings) {
+            if (job.replace) editor->m_levelSettings->m_platformerMode = job.platformer;
+            else if (job.platformer) editor->m_levelSettings->m_platformerMode = true;
+            if (job.replace && job.hasSpeed && job.speed >= 0 && job.speed <= 4) {
+                editor->m_levelSettings->m_startSpeed = static_cast<Speed>(job.speed);
+            }
+            if (job.replace && !job.colorString.empty() && editor->m_levelSettings->m_effectManager) {
+                editor->m_levelSettings->m_effectManager->setupFromString(job.colorString);
+            }
+        }
+        if (job.replace && job.hasSong && level) level->m_songID = job.songId;
+
+        bool placed = placeObjectBatches(editor, job.objectsString);
+        editor->updateOptions();
+        if (placed) {
+            g_placeSummary = fmt::format(
+                "Placed {} blocks and {} triggers ({} groups). Tap Save in the pause menu to keep them.",
+                job.objectCount, job.triggerCount, job.groupCount);
+        } else {
+            g_placeSummary = "Geometry Dash could not place every object. Tap Save only if the editor looks right.";
+        }
+        geode::log::info("[GD Code+] place-done source={} blocks={} triggers={} groups={}",
+                         job.sourceName, job.objectCount, job.triggerCount, job.groupCount);
+    } catch (...) {
+        g_placeSummary = "GD Code+ could not place the objects in the editor.";
+        geode::log::info("[GD Code+] place-done threw");
+    }
+}
+
+}  // namespace
+
+class $modify(GDCodePlusEditorLayer, LevelEditorLayer) {
+    bool init(GJGameLevel* level, bool noUI) {
+        if (!LevelEditorLayer::init(level, noUI)) return false;
+        if (!g_pending.active) return true;
+        applyPendingPlacement(this, level);
+        if (!g_placeSummary.empty()) {
+            this->scheduleOnce(schedule_selector(GDCodePlusEditorLayer::onShowSummary), 0.05f);
+        }
+        return true;
+    }
+
+    void onShowSummary(float) {
+        if (g_placeSummary.empty()) return;
+        std::string text = std::move(g_placeSummary);
+        g_placeSummary.clear();
+        showAlert("GD Code+", text);
     }
 };
 

@@ -2,15 +2,15 @@
 
 ## Download
 
-Get **`shene.gd-code-plus.geode`** (v1.1.0) and install it in Geode:
+Get **`shene.gd-code-plus.geode`** (v1.2.0) and install it in Geode:
 
 - [Download from this repository](https://github.com/shenekhalil36-alt/GDC-for-geode/raw/main/shene.gd-code-plus.geode)
-- [Download from the v1.1.0 release](https://github.com/shenekhalil36-alt/GDC-for-geode/releases/download/v1.1.0/shene.gd-code-plus.geode)
+- [Download from the v1.2.0 release](https://github.com/shenekhalil36-alt/GDC-for-geode/releases/download/v1.2.0/shene.gd-code-plus.geode)
 
-**GD Code+** is Shene Khalil's Geode mod for Geometry Dash. It adds a circular **+** button to the **My Levels** screen. From there you can pick a `.GDC` file or write GDC+ in the built-in **Code Editor** (Shene's coding language for GD levels and triggers), choose a level, and the mod converts the code into real Geometry Dash blocks and triggers.
+**GD Code+** is Shene Khalil's Geode mod for Geometry Dash. It adds a circular **+** button to the **My Levels** screen. From there you can pick a `.GDC` file or write GDC+ in the built-in **Code Editor** (Shene's coding language for GD levels and triggers), choose a level, and the mod opens Geometry Dash's editor and places the compiled blocks and triggers there.
 
 - Mod ID: `shene.gd-code-plus`
-- Version: v1.1.0
+- Version: v1.2.0
 - Developer: Shene Khalil
 - Geode: 6.2.0
 - Geometry Dash: 2.2091 (Android 64-bit & 32-bit)
@@ -47,26 +47,26 @@ If the mod doesn't load, check Geode's installed mods list for an error message.
 1. Open **Create → My Levels**.
 2. Tap the circular **+** button in the top-right corner. The button appears only on the My Levels screen.
 3. In the GD Code+ popup:
-   1. **Pick .GDC File**: opens the system file picker, filtered to `.gdc` / `.GDC` files. The file is loaded into the editor buffer right away, so you can convert immediately or open the Code Editor to tweak it.
+   1. **Pick .GDC File**: opens the system file picker, filtered to `.gdc` / `.GDC` files. The file is loaded into the editor buffer right away, so you can place it immediately or open the Code Editor to tweak it.
    2. **Code Editor**: opens the built-in GDC+ editor. You can type lines, tap a numbered line to edit it, **Paste** a full program from the clipboard, **Copy**, load a **Template**, **Clear**, **Save .GDC** to export the editor contents to a `.GDC` file, then **Done**. No external `.GDC` file is required.
    3. **Choose a level**: use the ◀ ▶ arrows to step through your local created levels. The list also includes **+ New Level**, which creates a fresh level.
    4. **Mode**: tap the mode button to switch between
-      - **Replace Level**: the level becomes the compiled GDC+ level, including the GDC+ header (background/ground colours, speed, song).
-      - **Append to Level**: the level keeps its current header and objects, and the compiled GDC+ blocks and triggers are added after them.
-   5. **Convert & Export**: the mod compiles the current GDC+ code (from a picked file or the Code Editor) with the built-in GDC+ compiler, writes the result into the level, and updates the level's object count.
-4. A popup tells you how many blocks and triggers were written or added. If the code has a mistake, it shows the exact GDC+ error with its line and column, and the level is not changed.
+      - **Replace Level**: the editor clears the level's existing objects, applies the GDC+ header (platformer mode, colours, speed, song), then places the compiled blocks and triggers.
+      - **Append to Level**: the level keeps its current objects, and the compiled GDC+ blocks and triggers are placed after them. A platformer GDC+ file still turns platformer mode on.
+   5. **Place in Level**: the mod compiles the current GDC+ code (from a picked file or the Code Editor) and opens that level in Geometry Dash's editor with the objects already placed. It does not read or rewrite the level's saved data. Tap **Save** in the editor pause menu to keep the placed objects.
+4. A popup tells you how many blocks and triggers were placed. If the code has a mistake, it shows the exact GDC+ error with its line and column, and the editor is not opened.
 
 Notes:
-- A new level always receives the full compiled GDC+ level, including its header.
+- A new level is created only after the code compiles, then opened in the editor with the GDC+ name, header, and objects.
 - GDC+ group names are numbered from 1. Named `item` counters are also numbered from 1. In **Append** mode those group and item IDs can overlap IDs already used in the level. Use **Replace**, or give the existing objects different IDs, if that matters.
 - Save your `.GDC` files somewhere the file picker can reach, such as Downloads. You can also skip files entirely and write or paste GDC+ in the **Code Editor**.
-- In the Code Editor, tap **Save .GDC** to write the current code to a `.GDC` file. If the editor is empty, the mod asks you to add code first. The save picker suggests `my_level.GDC` and filters for `.gdc` / `.GDC`. After a successful save, the editor stays open so you can keep editing or convert the same code.
+- In the Code Editor, tap **Save .GDC** to write the current code to a `.GDC` file. If the editor is empty, the mod asks you to add code first. The save picker suggests `my_level.GDC` and filters for `.gdc` / `.GDC`. After a successful save, the editor stays open so you can keep editing or place the same code.
 - Code from the editor is remembered the next time you open GD Code+.
 - Android (64-bit & 32-bit) is supported.
 
 ## Ready-made Android build
 
-- `shene.gd-code-plus.geode`: built with Geode SDK 6.2.0 for GD 2.2091, with both Android ABIs inside. Download it from the [repository file](https://github.com/shenekhalil36-alt/GDC-for-geode/raw/main/shene.gd-code-plus.geode) or the [v1.1.0 release](https://github.com/shenekhalil36-alt/GDC-for-geode/releases/download/v1.1.0/shene.gd-code-plus.geode).
+- `shene.gd-code-plus.geode`: built with Geode SDK 6.2.0 for GD 2.2091, with both Android ABIs inside. Download it from the [repository file](https://github.com/shenekhalil36-alt/GDC-for-geode/raw/main/shene.gd-code-plus.geode) or the [v1.2.0 release](https://github.com/shenekhalil36-alt/GDC-for-geode/releases/download/v1.2.0/shene.gd-code-plus.geode).
 
 ## Building the .geode files yourself
 
@@ -103,8 +103,8 @@ The tests compile the four examples from the GDC+ project (`/workspace/gdc-plus/
 
 - `mod.json`, `CMakeLists.txt`: Geode mod metadata and build setup
 - `src/gdc_compiler.hpp`, `src/gdc_compiler.cpp`: the GDC+ compiler
-- `src/level_pack.hpp`, `src/level_pack.cpp`: gzip + URL-safe Base64 packing for local GD levels
-- `src/main.cpp`: the circular **+** button on My Levels, the GD Code+ popup, the built-in Code Editor (including **Save .GDC**), and writing the compiled level
+- `src/level_pack.hpp`, `src/level_pack.cpp`: gzip + URL-safe Base64 helpers used by the compiler tests. The mod does not pack or unpack level strings.
+- `src/main.cpp`: the circular **+** button on My Levels, the GD Code+ popup, the built-in Code Editor (including **Save .GDC**), and placing compiled objects in the editor
 - `examples/chess.GDC`: playable platformer chess with a trigger-based bot opponent
 - `tests/`: compiler tests
 - `.github/workflows/build.yml`: GitHub Actions build
@@ -164,7 +164,7 @@ item_compare(at: 0, a: cursor, b: turn, cmp: eq, true: yes, false: no);
 
 ## Play chess
 
-1. Convert `examples/chess.GDC` with **Replace Level**.
+1. Place `examples/chess.GDC` with **Replace Level**, then tap **Save** in the editor.
 2. Play the level in Platformer mode.
 3. **LEFT / RIGHT** moves the gold cursor, **JUMP** selects a white piece and then plays the move.
 4. The bot answers with its own trigger search: it scores captures, prefers centre squares, and only plays legal replies from the current board.
