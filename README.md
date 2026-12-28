@@ -109,6 +109,7 @@ The tests compile the four examples from the GDC+ project (`/workspace/gdc-plus/
 - `src/level_pack.hpp`, `src/level_pack.cpp`: gzip + URL-safe Base64 helpers used by the compiler tests. The mod does not pack or unpack level strings.
 - `src/main.cpp`: the circular **+** button on My Levels, the GD Code+ popup, the built-in Code Editor (including **Save .GDC**), and placing compiled objects in the editor
 - `examples/chess.GDC`: playable platformer chess with a trigger-based bot opponent
+- `examples/chess_simple.GDC`: free-move platformer chess (no rules enforced); JUMP cycles SELECT / MOVE X / MOVE Y / CAPTURE
 - `tests/`: compiler tests
 - `.github/workflows/build.yml`: GitHub Actions build
 - `shene.gd-code-plus.geode`: prebuilt Android package
@@ -173,3 +174,5 @@ item_compare(at: 0, a: cursor, b: turn, cmp: eq, true: yes, false: no);
 4. The bot answers with its own trigger search: it scores captures, prefers centre squares, and only plays legal replies from the current board.
 
 The example uses a cream/brown `tile` board, lettered pieces, a cursor, and a `YOUR TURN` / `BOT TURN` / `CHECKMATE` HUD. It stays under 8,000 objects so Geometry Dash 2.2091 on Android can load it.
+
+`examples/chess_simple.GDC` is a smaller free-move board: pieces can go anywhere, captures hide a piece, and JUMP cycles SELECT / MOVE X / MOVE Y / CAPTURE. Restart the level to reset the board.
