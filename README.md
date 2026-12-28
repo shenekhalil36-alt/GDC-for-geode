@@ -58,7 +58,7 @@ If the mod doesn't load, check Geode's installed mods list for an error message.
 
 Notes:
 - A new level always receives the full compiled GDC+ level, including its header.
-- GDC+ group names are numbered from 1. In **Append** mode those group IDs can overlap groups already used in the level. Use **Replace**, or give the existing objects different group IDs, if that matters.
+- GDC+ group names are numbered from 1. Named `item` counters are also numbered from 1. In **Append** mode those group and item IDs can overlap IDs already used in the level. Use **Replace**, or give the existing objects different IDs, if that matters.
 - Save your `.GDC` files somewhere the file picker can reach, such as Downloads. You can also skip files entirely and write or paste GDC+ in the **Code Editor**.
 - In the Code Editor, tap **Save .GDC** to write the current code to a `.GDC` file. If the editor is empty, the mod asks you to add code first. The save picker suggests `my_level.GDC` and filters for `.gdc` / `.GDC`. After a successful save, the editor stays open so you can keep editing or convert the same code.
 - Code from the editor is remembered the next time you open GD Code+.
@@ -95,7 +95,7 @@ g++ -std=c++20 -Isrc tests/test_compiler.cpp src/gdc_compiler.cpp -o /tmp/test_c
 /tmp/test_compiler
 ```
 
-The tests compile the four examples from the GDC+ project (`/workspace/gdc-plus/examples`) and check that the level strings are byte-for-byte identical to the reference Python compiler `gdcplus.py`. They also cover coordinates, variables and math, loops, if/else, functions, nested groups, all 9 triggers, spawn chaining, header settings and error line/column reporting. Set `-DGDC_PLUS_DIR=/path/to/gdc-plus` if that project is somewhere else.
+The tests compile the four examples from the GDC+ project (`/workspace/gdc-plus/examples`) and check that the level strings are byte-for-byte identical to the reference Python compiler `gdcplus.py`. They also cover coordinates, variables and math, loops, if/else, functions, nested groups, the original triggers, spawn chaining, header settings, GD 2.2 objects/triggers, named items, and `examples/chess.GDC`. Set `-DGDC_PLUS_DIR=/path/to/gdc-plus` if that project is somewhere else.
 
 `tests/parity_fuzz.py` is a differential fuzzer. It feeds thousands of random GDC+ programs to both compilers and compares the output and the error messages.
 
@@ -104,6 +104,68 @@ The tests compile the four examples from the GDC+ project (`/workspace/gdc-plus/
 - `mod.json`, `CMakeLists.txt`: Geode mod metadata and build setup
 - `src/gdc_compiler.hpp`, `src/gdc_compiler.cpp`: the GDC+ compiler
 - `src/main.cpp`: the circular **+** button on My Levels, the GD Code+ popup, the built-in Code Editor (including **Save .GDC**), and writing the compiled level
+- `examples/chess.GDC`: playable platformer chess with a trigger-based bot opponent
 - `tests/`: compiler tests
 - `.github/workflows/build.yml`: GitHub Actions build
 - `shene.gd-code-plus.geode`: prebuilt Android package
+
+## GDC+ language (Geometry Dash 2.2091)
+
+Classic GDC+ still works: `block`, `spike`, `move`, `spawn`, `group`, loops, and the original triggers.
+
+### Level header
+
+```
+level "My Level" {
+    speed: 1x;
+    bg: #1A120C;
+    ground: #2A1C12;
+    platformer: true;
+    color1: #F0D9B5;
+    color2: #B58863;
+}
+```
+
+- `platformer: true` writes `kA22,1`, so the level uses Left / Right / Jump instead of auto-scroll.
+- `color1` … `color99` set extra colour channels.
+
+### Visual objects
+
+- `tile(x, y, color: 1, z_order: 1)` places object **211**, a solid colourable square.
+- `text(x, y, "YOUR TURN", scale: 0.5)` places object **914**. The string is stored in key **31** as Base64 (`A` → `QQ==`).
+- `obj(id, x, y, ...)` places any Geometry Dash object ID.
+- `z` is Z-layer (key 24). `z_order` is Z-order (key 25).
+
+### Camera, player, input
+
+- `camera_static(at: 0, target: cam, time: 0)` — trigger **1914**, target group key **71**.
+- `camera_zoom(at: 0, zoom: 1.15, time: 0)` — trigger **1913**, zoom key **371**.
+- `hide_player(at: 0)` / `show_player(at: 0)` — triggers **1612** / **1613**.
+- `event(at: 0, on: left_down, group: go)` — trigger **3604**. Event IDs: `jump_down` 69, `left_down` 71, `right_down` 73 (and the matching `*_up` release events).
+- `touch(at: 0, group: go)` — trigger **1595**.
+
+### Items and branching
+
+```
+item cursor;
+item turn;
+pickup(at: 0, item: cursor, count: 3, override: true);
+instant_count(at: 0, item: cursor, target: go, count: 3, cmp: eq, activate: true);
+item_edit(at: 0, item: cursor, a: cursor, b: turn, op: add);
+item_compare(at: 0, a: cursor, b: turn, cmp: eq, true: yes, false: no);
+```
+
+- Named `item` declarations allocate Item IDs from 1, the same way `group` allocates Group IDs.
+- `pickup` is trigger **1817** (key 80 item, 77 count, 139 override).
+- `instant_count` is trigger **1811** (80 item, 51 target, 77 count, 88 `eq`/`gt`/`lt`, 56 activate).
+- `item_edit` is trigger **3619**. `item_compare` is trigger **3620**.
+- `multi: true` writes Multi Trigger key **87**. Triggers inside `group { ... }` get `87,1` automatically, and spawn-targeted groups also get spawn-triggered `62,1` plus `87,1`, so state machines can run more than once.
+
+## Play chess
+
+1. Convert `examples/chess.GDC` with **Replace Level**.
+2. Play the level in Platformer mode.
+3. **LEFT / RIGHT** moves the gold cursor, **JUMP** selects a white piece and then plays the move.
+4. The bot answers with its own trigger search: it scores captures, prefers centre squares, and only plays legal replies from the current board.
+
+The example uses a cream/brown `tile` board, lettered pieces, a cursor, and a `YOUR TURN` / `BOT TURN` / `CHECKMATE` HUD. It stays under 8,000 objects so Geometry Dash 2.2091 on Android can load it.

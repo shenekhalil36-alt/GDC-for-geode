@@ -250,6 +250,88 @@ int main() {
         check(e.ok && e.totalCount() == 0 && e.objectsString.empty(), "empty program compiles to an empty level");
     }
 
+    // GD 2.2 platformer header, color99, tiles, text, camera, input, items
+    {
+        auto r = gdc::compile(
+            "level \"GD22\" { platformer: true; color1: #F0D9B5; color2: #B58863; color99: #010203; }\n"
+            "item cursor;\nitem turn;\n"
+            "tile(0, 0, color: 1, z_order: 2);\n"
+            "text(1, 0, \"A\", color: 1, z_order: 8);\n"
+            "obj(211, 2, 0, color: 2);\n"
+            "group cam { tile(4, 4, parent: true); }\n"
+            "camera_static(at: 0, target: cam, time: 0);\n"
+            "camera_zoom(at: 0, zoom: 1.25, time: 0);\n"
+            "hide_player(at: 0);\nshow_player(at: 1);\n"
+            "event(at: 0, on: left_down, group: go);\n"
+            "event(at: 0, on: right_down, group: go);\n"
+            "event(at: 0, on: jump_down, group: go);\n"
+            "touch(at: 2, group: go);\n"
+            "pickup(at: 0, item: cursor, count: 4, override: true);\n"
+            "instant_count(at: 0, item: cursor, target: go, count: 4, cmp: eq, activate: true);\n"
+            "item_edit(at: 0, item: cursor, a: cursor, b: turn, op: add);\n"
+            "item_compare(at: 0, a: cursor, b: turn, cmp: gt, true: go, false: go);\n"
+            "group go { pickup(at: 3, item: turn, count: 1); }\n");
+        check(r.ok, "GD 2.2 feature snippet compiles: " + r.formattedError());
+        check(r.ok && r.headerString.find("kA22,1") != std::string::npos, "platformer: true writes kA22,1");
+        check(r.ok && r.headerString.find("_6_99_7_1") != std::string::npos, "color99 is written into the level header");
+        check(r.ok && r.objectsString.find("1,211,2,15,3,15,21,1,25,2;") != std::string::npos, "tile() uses object 211 and z_order key 25");
+        check(r.ok && r.objectsString.find("1,914,") != std::string::npos && r.objectsString.find(",31,QQ==") != std::string::npos,
+              "text() uses object 914 and Base64 key 31 (A -> QQ==)");
+        check(r.ok && r.objectsString.find("1,1914,") != std::string::npos && r.objectsString.find(",71,1") != std::string::npos,
+              "camera_static uses trigger 1914 and target key 71");
+        check(r.ok && r.objectsString.find("1,1913,") != std::string::npos && r.objectsString.find(",371,1.25") != std::string::npos,
+              "camera_zoom uses trigger 1913 and zoom key 371");
+        check(r.ok && r.objectsString.find("1,1612,") != std::string::npos && r.objectsString.find("1,1613,") != std::string::npos,
+              "hide_player / show_player emit 1612 / 1613");
+        check(r.ok && r.objectsString.find("1,3604,") != std::string::npos && r.objectsString.find(",430,71") != std::string::npos
+              && r.objectsString.find(",430,73") != std::string::npos && r.objectsString.find(",430,69") != std::string::npos,
+              "event() uses 3604 and GD 2.2 left/right/jump event ids");
+        check(r.ok && r.objectsString.find("1,1595,") != std::string::npos, "touch() uses trigger 1595");
+        check(r.ok && r.objectsString.find("1,1817,") != std::string::npos && r.objectsString.find(",80,1,77,4,139,1") != std::string::npos,
+              "pickup() uses 1817 with item key 80, count key 77, override key 139");
+        check(r.ok && r.objectsString.find("1,1811,") != std::string::npos && r.objectsString.find(",80,1,51,2,77,4,88,0,56,1") != std::string::npos,
+              "instant_count() uses 1811 with keys 80/51/77/88/56");
+        check(r.ok && r.objectsString.find("1,3619,") != std::string::npos && r.objectsString.find(",476,1,477,1,478,1") != std::string::npos,
+              "item_edit() uses 3619 and item-type keys 476/477/478");
+        check(r.ok && r.objectsString.find("1,3620,") != std::string::npos && r.objectsString.find(",482,1") != std::string::npos,
+              "item_compare() uses 3620 and compare key 482");
+        check(r.ok && r.objectsString.find(",80,1,") != std::string::npos && r.objectsString.find(",80,2,") != std::string::npos,
+              "named items auto-allocate Item IDs 1 and 2");
+        check(r.ok && r.objectsString.find(",87,1") != std::string::npos && r.objectsString.find(",62,1") != std::string::npos,
+              "grouped / spawned triggers include Multi Trigger key 87 and spawn key 62");
+    }
+    {
+        auto r = gdc::compile("text(0, 0, \"YOUR TURN\");");
+        check(r.ok && r.objectsString.find(",31,WU9VUiBUVVJO") != std::string::npos, "text Base64 encodes YOUR TURN");
+        auto one = gdc::compile("level \"P\" { platformer: true; } tile(0,0);");
+        check(one.ok && one.headerString.find("kA22,1") != std::string::npos, "one-line platformer program compiles");
+        auto bad = gdc::compile("item 12;");
+        check(!bad.ok, "item declaration requires a name");
+    }
+    {
+        std::string chess;
+        for (const char* path : {"examples/chess.GDC", "../examples/chess.GDC",
+                                 "/agent/repos/GDC-for-geode/examples/chess.GDC"}) {
+            std::ifstream f(path, std::ios::binary);
+            if (f) { std::stringstream ss; ss << f.rdbuf(); chess = ss.str(); break; }
+        }
+        check(!chess.empty(), "examples/chess.GDC can be read");
+        check(chess.find("//") == std::string::npos, "chess.GDC has no // comments");
+        auto r = gdc::compile(chess);
+        check(r.ok, "examples/chess.GDC compiles: " + r.formattedError());
+        check(r.ok && r.headerString.find("kA22,1") != std::string::npos, "chess level is platformer");
+        check(r.ok && r.objectsString.find("1,211,") != std::string::npos, "chess board uses tile object 211");
+        check(r.ok && r.objectsString.find("1,914,") != std::string::npos, "chess uses text objects");
+        check(r.ok && r.objectsString.find("1,3604,") != std::string::npos, "chess listens with event triggers");
+        check(r.ok && r.objectsString.find("1,1817,") != std::string::npos && r.objectsString.find("1,3620,") != std::string::npos,
+              "chess stores board state in pickup / item_compare triggers");
+        check(r.ok && r.totalCount() > 500 && r.totalCount() < 8000, "chess object+trigger count stays Android-friendly: " + std::to_string(r.totalCount()));
+        std::string flat = chess;
+        for (char& c : flat) if (c == '\n') c = ' ';
+        auto one = gdc::compile(flat);
+        check(one.ok && one.totalCount() == r.totalCount(), "chess.GDC still compiles when pasted onto one line");
+    }
+
     std::cout << "\n" << (checks - failures) << "/" << checks << " checks passed\n";
     return failures ? 1 : 0;
 }

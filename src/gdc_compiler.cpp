@@ -96,8 +96,27 @@ struct Token {
 };
 
 bool isKeyword(const std::string& w) {
-    static const std::set<std::string> kw = {"level", "let", "for", "in", "fn", "group", "if", "else", "return", "true", "false"};
+    static const std::set<std::string> kw = {"level", "let", "for", "in", "fn", "group", "item", "if", "else", "return", "true", "false"};
     return kw.count(w) > 0;
+}
+
+// Geometry Dash text objects store key 31 as standard Base64 of the UTF-8 bytes
+// (the editor default is 31,QQ== for the letter "A").
+std::string gdBase64(const std::string& raw) {
+    static constexpr char kTable[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    int val = 0, valb = -6;
+    for (unsigned char c : raw) {
+        val = (val << 8) + c;
+        valb += 8;
+        while (valb >= 0) {
+            out.push_back(kTable[(val >> valb) & 0x3F]);
+            valb -= 6;
+        }
+    }
+    if (valb > -6) out.push_back(kTable[((val << 8) >> (valb + 8)) & 0x3F]);
+    while (out.size() % 4) out.push_back('=');
+    return out;
 }
 
 bool isDigit(char c) { return c >= '0' && c <= '9'; }
@@ -227,7 +246,7 @@ std::vector<Token> tokenize(const std::string& src) {
 // ---------------------------------------------------------------- AST
 
 enum class EK { Num, Str, Color, Bool, Var, Unary, Binary, Call };
-enum class SK { Let, Assign, Call, For, Fn, Group, If, Return };
+enum class SK { Let, Assign, Call, For, Fn, Group, Item, If, Return };
 
 struct Expr;
 struct Stmt;
@@ -406,6 +425,7 @@ private:
             if (t.text == "for") return forStmt();
             if (t.text == "fn") return fnDecl();
             if (t.text == "group") return groupStmt();
+            if (t.text == "item") return itemStmt();
             if (t.text == "if") return ifStmt();
             if (t.text == "return") {
                 next();
@@ -504,6 +524,15 @@ private:
         auto body = block();
         auto s = mkStmt(SK::Group, t.line, t.col);
         s->name = name.text; s->body = std::move(body);
+        return s;
+    }
+
+    StmtP itemStmt() {
+        Token t = next();
+        Token name = expectIdent("an item name after 'item'");
+        expectOp(";", "';' after item declaration");
+        auto s = mkStmt(SK::Item, t.line, t.col);
+        s->name = name.text;
         return s;
     }
 
@@ -656,7 +685,7 @@ private:
 
 // ---------------------------------------------------------------- values
 
-enum class VT { Num, Bool, Str, Group, Color, None };
+enum class VT { Num, Bool, Str, Group, Item, Color, None };
 
 struct Value {
     VT type = VT::None;
@@ -668,6 +697,7 @@ struct Value {
     static Value boolean(bool v) { Value x; x.type = VT::Bool; x.b = v; return x; }
     static Value text(std::string v) { Value x; x.type = VT::Str; x.str = std::move(v); return x; }
     static Value group(std::string v) { Value x; x.type = VT::Group; x.str = std::move(v); return x; }
+    static Value item(std::string v) { Value x; x.type = VT::Item; x.str = std::move(v); return x; }
     static Value color(std::string v) { Value x; x.type = VT::Color; x.str = std::move(v); return x; }
     static Value none() { return Value{}; }
 };
@@ -678,6 +708,7 @@ std::string typeName(const Value& v) {
         case VT::Num: return "number";
         case VT::Str: return "text";
         case VT::Group: return "group";
+        case VT::Item: return "item";
         case VT::Color: return "color";
         default: return "nothing";
     }
@@ -688,6 +719,7 @@ std::string show(const Value& v) {
         case VT::Bool: return v.b ? "true" : "false";
         case VT::Num: return fmtNum(v.num);
         case VT::Group: return v.str;
+        case VT::Item: return v.str;
         case VT::Color: return v.str;
         case VT::None: return "None";
         default: return v.str;
@@ -734,6 +766,9 @@ struct ObjDef { std::vector<std::string> positional; int id; bool hasId; };
 const std::map<std::string, ObjDef>& objects() {
     static const std::map<std::string, ObjDef> m = {
         {"block", {{"x", "y"}, 1, true}},
+        {"tile", {{"x", "y"}, 211, true}},
+        {"text", {{"x", "y", "label"}, 914, true}},
+        {"obj", {{"id", "x", "y"}, 0, false}},
         {"spike", {{"x", "y"}, 8, true}},
         {"pad", {{"x", "y", "kind"}, 0, false}},
         {"orb", {{"x", "y", "kind"}, 0, false}},
@@ -748,7 +783,8 @@ bool isObjectCall(const std::string& n) { return objects().count(n) > 0; }
 const std::map<std::string, int>& modifiers() {
     static const std::map<std::string, int> m = {
         {"rot", 6}, {"rotation", 6}, {"scale", 32}, {"color", 21}, {"detail", 22},
-        {"flip_x", 4}, {"flip_y", 5}, {"layer", 20}, {"z", 24}, {"no_touch", 121},
+        {"flip_x", 4}, {"flip_y", 5}, {"layer", 20}, {"z", 24}, {"z_order", 25},
+        {"parent", 34}, {"no_touch", 121},
     };
     return m;
 }
@@ -781,10 +817,60 @@ const std::map<std::string, TrigDef>& triggers() {
         {"color_trigger", {899, {"at", "channel", "color"}, {{"time", Value::number(0.5)}}}},
         {"spawn", {1268, {"at", "group"}, {{"delay", Value::number(0)}}}},
         {"zoom", {1913, {"at"}, {{"scale", Value::number(1)}, {"time", Value::number(0.5)}}}},
+        {"camera_zoom", {1913, {"at"}, {{"zoom", Value::number(1)}, {"scale", Value::number(1)}, {"time", Value::number(0.5)}}}},
+        {"camera_static", {1914, {"at"}, {{"time", Value::number(0.5)}, {"exit", Value::boolean(false)}, {"instant", Value::boolean(false)}}}},
+        {"hide_player", {1612, {"at"}, {}}},
+        {"show_player", {1613, {"at"}, {}}},
+        {"event", {3604, {"at", "on", "group"}, {}}},
+        {"touch", {1595, {"at", "group"}, {{"hold", Value::boolean(false)}, {"toggle", Value::text("none")}}}},
+        {"pickup", {1817, {"at", "item"}, {{"count", Value::number(1)}, {"override", Value::boolean(false)}}}},
+        {"instant_count", {1811, {"at", "item", "target"}, {{"count", Value::number(0)}, {"cmp", Value::text("eq")}, {"activate", Value::boolean(true)}}}},
+        {"item_edit", {3619, {"at", "item"}, {{"a", Value::number(0)}, {"b", Value::number(0)}, {"op", Value::text("add")}, {"assign", Value::text("eq")}, {"mod", Value::number(1)}}}},
+        {"item_compare", {3620, {"at", "a"}, {{"b", Value::number(0)}, {"cmp", Value::text("eq")}, {"true", Value::number(0)}, {"false", Value::number(0)}}}},
     };
     return m;
 }
 bool isTriggerCall(const std::string& n) { return triggers().count(n) > 0; }
+
+const std::map<std::string, int>& eventIds() {
+    static const std::map<std::string, int> m = {
+        {"jump_down", 69}, {"jump", 69}, {"jump_push", 69},
+        {"jump_up", 70}, {"jump_release", 70},
+        {"left_down", 71}, {"left", 71}, {"left_push", 71},
+        {"left_up", 72}, {"left_release", 72},
+        {"right_down", 73}, {"right", 73}, {"right_push", 73},
+        {"right_up", 74}, {"right_release", 74},
+    };
+    return m;
+}
+
+const std::map<std::string, int>& instantCmps() {
+    static const std::map<std::string, int> m = {{"eq", 0}, {"equals", 0}, {"gt", 1}, {"larger", 1}, {"lt", 2}, {"smaller", 2}};
+    return m;
+}
+
+const std::map<std::string, int>& itemOps() {
+    static const std::map<std::string, int> m = {
+        {"eq", 0}, {"assign", 0}, {"set", 0},
+        {"add", 1}, {"+", 1},
+        {"sub", 2}, {"-", 2},
+        {"mul", 3}, {"mult", 3}, {"*", 3},
+        {"div", 4}, {"/", 4},
+    };
+    return m;
+}
+
+const std::map<std::string, int>& compareOps() {
+    static const std::map<std::string, int> m = {
+        {"eq", 0}, {"==", 0},
+        {"gt", 1}, {">", 1},
+        {"gte", 2}, {">=", 2},
+        {"lt", 3}, {"<", 3},
+        {"lte", 4}, {"<=", 4},
+        {"neq", 5}, {"!=", 5},
+    };
+    return m;
+}
 
 const std::map<std::string, int>& channels() {
     static const std::map<std::string, int> m = {{"bg", 1000}, {"ground", 1001}, {"line", 1002}, {"obj", 1004}, {"object", 1004}};
@@ -805,6 +891,7 @@ struct Placed {
     bool trigger = false;
     std::string trigType;
     int trigGroup = 0;  // spawn target
+    std::vector<int> spawnTargets;
 
     std::string toString() const {
         std::string s = "1," + intToStr(id) + ",2," + fmtNum(x) + ",3," + fmtNum(y);
@@ -848,6 +935,7 @@ public:
         }
         collectFunctions(program_.body);
         predeclareGroups(program_.body);
+        predeclareItems(program_.body);
         try {
             execBlock(program_.body, globals_);
         } catch (ReturnSignal&) {
@@ -858,16 +946,19 @@ public:
     }
 
 private:
-    static constexpr long MAX_STEPS = 2000000;
+    static constexpr long MAX_STEPS = 20000000;
     static constexpr int MAX_DEPTH = 200;
 
     Program program_;
     std::vector<Placed> objs_;
     std::map<std::string, StmtP> functions_;
     std::map<std::string, int> groupIds_;
+    std::map<std::string, int> itemIds_;
     std::vector<int> groupStack_;
     std::shared_ptr<Scope> globals_;
     int groupContext_ = 0;
+    int itemContext_ = 0;
+    int groupDepth_ = 0;
     long steps_ = 0;
     int depth_ = 0;
 
@@ -877,6 +968,7 @@ private:
     std::string ground_ = "#102040";
     std::optional<std::string> line_;
     long long song_ = 0;
+    bool platformer_ = false;
     std::map<int, std::string> channels_;
 
     int groupId(const std::string& name, int line, int col) {
@@ -885,6 +977,15 @@ private:
         if (groupIds_.size() >= 9999) fail("too many groups", line, col);
         int id = static_cast<int>(groupIds_.size()) + 1;
         groupIds_[name] = id;
+        return id;
+    }
+
+    int itemId(const std::string& name, int line, int col) {
+        auto it = itemIds_.find(name);
+        if (it != itemIds_.end()) return it->second;
+        if (itemIds_.size() >= 9999) fail("too many items", line, col);
+        int id = static_cast<int>(itemIds_.size()) + 1;
+        itemIds_[name] = id;
         return id;
     }
 
@@ -898,6 +999,19 @@ private:
             } else if (st->kind == SK::If) {
                 predeclareGroups(st->body);
                 predeclareGroups(st->orelse);
+            }
+        }
+    }
+
+    void predeclareItems(const std::vector<StmtP>& body) {
+        for (auto& st : body) {
+            if (st->kind == SK::Item) {
+                itemId(st->name, st->line, st->col);
+            } else if (st->kind == SK::Group || st->kind == SK::For || st->kind == SK::Fn) {
+                predeclareItems(st->body);
+            } else if (st->kind == SK::If) {
+                predeclareItems(st->body);
+                predeclareItems(st->orelse);
             }
         }
     }
@@ -937,11 +1051,15 @@ private:
         } else if (key == "song") {
             song_ = pyInt(asNumber(v, p.line, p.col, "song"));
         } else if (key.rfind("color", 0) == 0 && key.size() > 5 && key.find_first_not_of("0123456789", 5) == std::string::npos) {
-            channels_[std::atoi(key.c_str() + 5)] = asColor(v, p.line, p.col, key);
+            int cid = std::atoi(key.c_str() + 5);
+            if (cid < 1 || cid > 99) fail("color channel must be color1..color99", p.line, p.col);
+            channels_[cid] = asColor(v, p.line, p.col, key);
+        } else if (key == "platformer") {
+            platformer_ = asBool(v, p.line, p.col, "platformer");
         } else if (key == "name") {
             levelName_ = show(v);
         } else {
-            fail("unknown level setting " + pyRepr(key) + "; use speed, bg, ground, line, song or color1..color9", p.line, p.col);
+            fail("unknown level setting " + pyRepr(key) + "; use speed, bg, ground, line, song, platformer or color1..color99", p.line, p.col);
         }
     }
 
@@ -970,12 +1088,26 @@ private:
 
     int asGroup(const Value& v, int line, int col, const std::string& what = "group") {
         if (v.type == VT::Group) return groupId(v.str, line, col);
+        if (v.type == VT::Item) return groupId(v.str, line, col);
+        if (v.type == VT::Str && groupIds_.count(v.str)) return groupIds_[v.str];
         if (v.type == VT::Num) {
             long long gid = pyInt(v.num);
-            if (gid < 1 || gid > 9999) fail(what + " id must be between 1 and 9999", line, col);
+            if (gid < 0 || gid > 9999) fail(what + " id must be between 0 and 9999", line, col);
             return static_cast<int>(gid);
         }
         fail(what + " must be a group name such as g1, got " + typeName(v) + " " + show(v), line, col);
+    }
+
+    int asItem(const Value& v, int line, int col, const std::string& what = "item") {
+        if (v.type == VT::Item) return itemId(v.str, line, col);
+        if (v.type == VT::Group && itemIds_.count(v.str)) return itemIds_[v.str];
+        if (v.type == VT::Str && itemIds_.count(v.str)) return itemIds_[v.str];
+        if (v.type == VT::Num) {
+            long long iid = pyInt(v.num);
+            if (iid < 1 || iid > 9999) fail(what + " id must be between 1 and 9999", line, col);
+            return static_cast<int>(iid);
+        }
+        fail(what + " must be an item name such as cursor, got " + typeName(v) + " " + show(v), line, col);
     }
 
     void tick(int line, int col) {
@@ -1019,15 +1151,21 @@ private:
             }
             case SK::Fn:
                 break;
+            case SK::Item:
+                itemId(st->name, st->line, st->col);
+                break;
             case SK::Group: {
                 int gid = groupId(st->name, st->line, st->col);
                 groupStack_.push_back(gid);
+                groupDepth_++;
                 try {
                     execBlock(st->body, std::make_shared<Scope>(scope));
                 } catch (...) {
+                    groupDepth_--;
                     groupStack_.pop_back();
                     throw;
                 }
+                groupDepth_--;
                 groupStack_.pop_back();
                 break;
             }
@@ -1055,11 +1193,15 @@ private:
             case EK::Var: {
                 Scope* owner = scope.lookup(e->str);
                 if (owner) return owner->vars[e->str];
+                if (itemContext_ && itemIds_.count(e->str)) return Value::item(e->str);
                 if (groupIds_.count(e->str)) return Value::group(e->str);
+                if (itemIds_.count(e->str)) return Value::item(e->str);
                 if (pads().count(e->str) || orbs().count(e->str) || portals().count(e->str) || easings().count(e->str) ||
-                    channels().count(e->str) || speeds().count(e->str)) {
+                    channels().count(e->str) || speeds().count(e->str) || eventIds().count(e->str) ||
+                    instantCmps().count(e->str) || itemOps().count(e->str) || compareOps().count(e->str)) {
                     return Value::text(e->str);
                 }
+                if (itemContext_) return Value::item(e->str);
                 if (groupContext_) return Value::group(e->str);
                 fail("unknown name " + pyRepr(e->str), e->line, e->col);
             }
@@ -1114,18 +1256,26 @@ private:
     }
 
     Value evalArg(const ExprP& expr, Scope& scope, const std::optional<std::string>& name) {
-        if (name && (*name == "group" || *name == "groups" || *name == "target" || *name == "kind" || *name == "ease" || *name == "channel")) {
-            groupContext_++;
-            try {
-                Value v = eval(expr, scope);
-                groupContext_--;
-                return v;
-            } catch (...) {
-                groupContext_--;
-                throw;
-            }
+        bool asItemArg = name && (*name == "item" || *name == "a" || *name == "b");
+        bool asGroupArg = name && (*name == "group" || *name == "groups" || *name == "target" || *name == "kind" ||
+                                   *name == "ease" || *name == "channel" || *name == "on" || *name == "cmp" ||
+                                   *name == "op" || *name == "assign" || *name == "true" || *name == "false" ||
+                                   *name == "to" || *name == "center" || *name == "toggle");
+        if (name && *name == "target") {
+            asGroupArg = true;
         }
-        return eval(expr, scope);
+        if (asItemArg) itemContext_++;
+        if (asGroupArg) groupContext_++;
+        try {
+            Value v = eval(expr, scope);
+            if (asItemArg) itemContext_--;
+            if (asGroupArg) groupContext_--;
+            return v;
+        } catch (...) {
+            if (asItemArg) itemContext_--;
+            if (asGroupArg) groupContext_--;
+            throw;
+        }
     }
 
     std::map<std::string, Bound> bindArgs(const Expr& call, const std::vector<std::string>& positional, Scope& scope) {
@@ -1224,6 +1374,10 @@ private:
         double gx = asNumber(bound["x"].v, bound["x"].line, bound["x"].col, "x");
         double gy = asNumber(bound["y"].v, bound["y"].line, bound["y"].col, "y");
         int oid = def.id;
+        if (call.str == "obj") {
+            oid = static_cast<int>(pyInt(asNumber(bound["id"].v, bound["id"].line, bound["id"].col, "id")));
+            if (oid < 1) fail("obj() id must be a positive Geometry Dash object ID", bound["id"].line, bound["id"].col);
+        }
         std::string variant;
         if (std::find(positional.begin(), positional.end(), "kind") != positional.end()) {
             Value kv;
@@ -1253,16 +1407,21 @@ private:
             }
             auto mit = modifiers().find(*a.name);
             if (mit == modifiers().end()) {
-                fail("unknown modifier " + pyRepr(*a.name) + " on " + call.str + "(); use rot, scale, group, color, detail, flip_x, flip_y, layer, z or no_touch", l, c);
+                fail("unknown modifier " + pyRepr(*a.name) + " on " + call.str + "(); use rot, scale, group, color, detail, flip_x, flip_y, layer, z, z_order, parent or no_touch", l, c);
             }
             int key = mit->second;
-            if (*a.name == "flip_x" || *a.name == "flip_y" || *a.name == "no_touch") {
+            if (*a.name == "flip_x" || *a.name == "flip_y" || *a.name == "no_touch" || *a.name == "parent") {
                 props.push_back({key, asBool(v, l, c, *a.name) ? "1" : "0"});
-            } else if (*a.name == "color" || *a.name == "detail" || *a.name == "layer" || *a.name == "z") {
+            } else if (*a.name == "color" || *a.name == "detail" || *a.name == "layer" || *a.name == "z" || *a.name == "z_order") {
                 props.push_back({key, intToStr(pyInt(asNumber(v, l, c, *a.name)))});
             } else {
                 props.push_back({key, fmtNum(asNumber(v, l, c, *a.name))});
             }
+        }
+        if (call.str == "text") {
+            const Bound& lb = bound["label"];
+            if (lb.v.type != VT::Str) fail("text() label must be a string, got " + show(lb.v), lb.line, lb.col);
+            props.push_back({31, gdBase64(lb.v.str)});
         }
         Placed p;
         p.id = oid; p.x = gx * GRID + 15; p.y = gy * GRID + 15; p.props = props; p.groups = groups;
@@ -1275,12 +1434,17 @@ private:
         auto bound = bindArgs(call, positional, scope);
         std::set<std::string> allowed(def.required.begin(), def.required.end());
         for (auto& d : def.defaults) allowed.insert(d.first);
-        allowed.insert("y"); allowed.insert("group"); allowed.insert("spawn"); allowed.insert("touch");
+        allowed.insert("y"); allowed.insert("group"); allowed.insert("spawn"); allowed.insert("touch"); allowed.insert("multi");
+        if (call.str == "move") { allowed.insert("to"); allowed.insert("center"); }
+        if (call.str == "camera_static") allowed.insert("target");
+        if (call.str == "item_edit") allowed.insert("target");
         for (auto& kv : bound) {
             if (!allowed.count(kv.first)) fail("unknown argument " + pyRepr(kv.first) + " for " + call.str + "()", kv.second.line, kv.second.col);
         }
         for (auto& r : def.required) {
-            if (!bound.count(r)) fail(call.str + "() is missing argument " + pyRepr(r), call.line, call.col);
+            if (!bound.count(r) && !(call.str == "item_edit" && r == "item" && bound.count("target"))) {
+                fail(call.str + "() is missing argument " + pyRepr(r), call.line, call.col);
+            }
         }
         auto num = [&](const std::string& k) {
             auto it = bound.find(k);
@@ -1304,9 +1468,38 @@ private:
         p.trigType = call.str;
         const std::string& nm = call.str;
 
+        auto namedOp = [&](const std::string& key, const std::map<std::string, int>& table, const std::string& what) {
+            Value v = valueOr(key);
+            if (v.type == VT::Group) v = Value::text(v.str);
+            if (v.type == VT::Item) v = Value::text(v.str);
+            if (v.type == VT::Str) {
+                auto it = table.find(v.str);
+                if (it == table.end()) fail("unknown " + what + " " + pyRepr(v.str), call.line, call.col);
+                return it->second;
+            }
+            return static_cast<int>(pyInt(asNumber(v, call.line, call.col, what)));
+        };
+        auto asItemOrZero = [&](const std::string& key) {
+            auto it = bound.find(key);
+            if (it == bound.end()) {
+                for (auto& d : def.defaults) if (d.first == key) {
+                    if (d.second.type == VT::Num) return 0;
+                }
+                return 0;
+            }
+            if (it->second.v.type == VT::Num && it->second.v.num == 0) return 0;
+            return asItem(it->second.v, it->second.line, it->second.col, call.str + "() " + key);
+        };
+        auto asGroupOrZero = [&](const std::string& key) {
+            auto it = bound.find(key);
+            if (it == bound.end()) return 0;
+            if (it->second.v.type == VT::Num && it->second.v.num == 0) return 0;
+            return asGroup(it->second.v, it->second.line, it->second.col, call.str + "() " + key);
+        };
+
         if (nm == "move") {
             int g = asGroup(bound["group"].v, bound["group"].line, bound["group"].col);
-            double dx = num("dx"), dy = num("dy"), t = num("time");
+            double t = num("time");
             Value easeV = valueOr("ease");
             int ease;
             if (easeV.type == VT::Str) {
@@ -1317,8 +1510,18 @@ private:
                 ease = static_cast<int>(pyInt(asNumber(easeV, call.line, call.col, "ease")));
             }
             props.push_back({51, intToStr(g)});
-            props.push_back({28, fmtNum(dx * GRID)});
-            props.push_back({29, fmtNum(dy * GRID)});
+            if (bound.count("to")) {
+                int dest = asGroup(bound["to"].v, bound["to"].line, bound["to"].col, "move target");
+                int center = bound.count("center") ? asGroup(bound["center"].v, bound["center"].line, bound["center"].col, "move center") : g;
+                props.push_back({100, "1"});
+                props.push_back({71, intToStr(dest)});
+                props.push_back({395, intToStr(center)});
+                props.push_back({101, "0"});
+            } else {
+                double dx = num("dx"), dy = num("dy");
+                props.push_back({28, fmtNum(dx * GRID)});
+                props.push_back({29, fmtNum(dy * GRID)});
+            }
             props.push_back({10, fmtNum(t)});
             if (ease) props.push_back({30, intToStr(ease)});
         } else if (nm == "alpha") {
@@ -1386,13 +1589,105 @@ private:
             props.push_back({51, intToStr(g)});
             props.push_back({63, fmtNum(d)});
             p.trigGroup = g;
+            p.spawnTargets.push_back(g);
         } else if (nm == "zoom") {
             double s = num("scale"), t = num("time");
             props.push_back({371, fmtNum(s)});
             props.push_back({10, fmtNum(t)});
+        } else if (nm == "camera_zoom") {
+            double s = bound.count("scale") ? num("scale") : num("zoom"), t = num("time");
+            props.push_back({371, fmtNum(s)});
+            props.push_back({10, fmtNum(t)});
+        } else if (nm == "camera_static") {
+            double t = num("time");
+            props.push_back({10, fmtNum(t)});
+            if (asBool(valueOr("exit"), call.line, call.col, "exit")) {
+                props.push_back({110, "1"});
+                if (asBool(valueOr("instant"), call.line, call.col, "instant")) props.push_back({465, "1"});
+            } else {
+                if (!bound.count("target")) fail("camera_static() is missing argument 'target'", call.line, call.col);
+                int g = asGroup(bound["target"].v, bound["target"].line, bound["target"].col, "camera target");
+                props.push_back({71, intToStr(g)});
+            }
+        } else if (nm == "hide_player" || nm == "show_player") {
+            // IDs 1612 / 1613 need no extra keys
+        } else if (nm == "event") {
+            int g = asGroup(bound["group"].v, bound["group"].line, bound["group"].col);
+            int ev = namedOp("on", eventIds(), "event");
+            props.push_back({51, intToStr(g)});
+            props.push_back({430, intToStr(ev)});
+            p.spawnTargets.push_back(g);
+        } else if (nm == "touch") {
+            int g = asGroup(bound["group"].v, bound["group"].line, bound["group"].col);
+            props.push_back({51, intToStr(g)});
+            if (asBool(valueOr("hold"), call.line, call.col, "hold")) props.push_back({81, "1"});
+            Value tog = valueOr("toggle");
+            if (tog.type == VT::Group) tog = Value::text(tog.str);
+            if (tog.type == VT::Str && tog.str != "none") {
+                if (tog.str == "on") props.push_back({82, "1"});
+                else if (tog.str == "off") props.push_back({82, "2"});
+                else fail("touch() toggle must be none, on or off", call.line, call.col);
+            }
+            p.spawnTargets.push_back(g);
+        } else if (nm == "pickup") {
+            int item = asItem(bound["item"].v, bound["item"].line, bound["item"].col);
+            double count = num("count");
+            props.push_back({80, intToStr(item)});
+            props.push_back({77, intToStr(pyInt(count))});
+            if (asBool(valueOr("override"), call.line, call.col, "override")) props.push_back({139, "1"});
+        } else if (nm == "instant_count") {
+            int item = asItem(bound["item"].v, bound["item"].line, bound["item"].col);
+            int g = asGroup(bound["target"].v, bound["target"].line, bound["target"].col);
+            double count = num("count");
+            int cmp = namedOp("cmp", instantCmps(), "comparison");
+            bool activate = asBool(valueOr("activate"), call.line, call.col, "activate");
+            props.push_back({80, intToStr(item)});
+            props.push_back({51, intToStr(g)});
+            props.push_back({77, intToStr(pyInt(count))});
+            props.push_back({88, intToStr(cmp)});
+            props.push_back({56, activate ? "1" : "0"});
+            if (activate) p.spawnTargets.push_back(g);
+        } else if (nm == "item_edit") {
+            const Bound& tb = bound.count("item") ? bound["item"] : bound["target"];
+            int target = asItem(tb.v, tb.line, tb.col, "item_edit item");
+            int a = asItemOrZero("a");
+            int b = asItemOrZero("b");
+            int op = namedOp("op", itemOps(), "item_edit operator");
+            int assign = namedOp("assign", itemOps(), "item_edit assignment");
+            double mod = num("mod");
+            if (a) props.push_back({80, intToStr(a)});
+            if (b) props.push_back({95, intToStr(b)});
+            props.push_back({51, intToStr(target)});
+            props.push_back({476, "1"});
+            props.push_back({477, "1"});
+            props.push_back({478, "1"});
+            props.push_back({479, fmtNum(mod)});
+            props.push_back({480, intToStr(assign)});
+            props.push_back({481, intToStr(op)});
+            props.push_back({482, "3"});
+        } else if (nm == "item_compare") {
+            int a = asItem(bound["a"].v, bound["a"].line, bound["a"].col, "item_compare a");
+            int b = asItemOrZero("b");
+            int cmp = namedOp("cmp", compareOps(), "item_compare comparison");
+            int t = asGroupOrZero("true");
+            int f = asGroupOrZero("false");
+            props.push_back({80, intToStr(a)});
+            if (b) props.push_back({95, intToStr(b)});
+            props.push_back({476, "1"});
+            props.push_back({477, "1"});
+            props.push_back({479, "1"});
+            props.push_back({483, "1"});
+            props.push_back({480, "3"});
+            props.push_back({481, "3"});
+            props.push_back({482, intToStr(cmp)});
+            if (t) { props.push_back({51, intToStr(t)}); p.spawnTargets.push_back(t); }
+            if (f) { props.push_back({71, intToStr(f)}); p.spawnTargets.push_back(f); }
         }
 
-        if (bound.count("group") && (nm == "pulse" || nm == "shake" || nm == "color_trigger" || nm == "zoom")) {
+        if (bound.count("group") && (nm == "pulse" || nm == "shake" || nm == "color_trigger" || nm == "zoom" ||
+                                     nm == "camera_zoom" || nm == "camera_static" || nm == "hide_player" ||
+                                     nm == "show_player" || nm == "pickup" || nm == "instant_count" ||
+                                     nm == "item_edit" || nm == "item_compare")) {
             int gid = asGroup(bound["group"].v, bound["group"].line, bound["group"].col);
             if (std::find(groups.begin(), groups.end(), gid) == groups.end()) groups.push_back(gid);
         }
@@ -1402,22 +1697,33 @@ private:
         if (bound.count("touch") && asBool(bound["touch"].v, bound["touch"].line, bound["touch"].col, "touch")) {
             props.push_back({11, "1"});
         }
+        bool multi = groupDepth_ > 0 || nm == "event";
+        if (bound.count("multi")) multi = asBool(bound["multi"].v, bound["multi"].line, bound["multi"].col, "multi");
+        if (multi) props.push_back({87, "1"});
         p.id = def.id; p.x = at * GRID + 15; p.y = gy * GRID + 15; p.props = props; p.groups = groups;
         objs_.push_back(p);
     }
 
     void markSpawned() {
         std::set<int> spawned;
-        for (auto& o : objs_) if (o.trigger && o.trigType == "spawn") spawned.insert(o.trigGroup);
+        for (auto& o : objs_) {
+            if (!o.trigger) continue;
+            if (o.trigGroup) spawned.insert(o.trigGroup);
+            for (int g : o.spawnTargets) if (g) spawned.insert(g);
+        }
         if (spawned.empty()) return;
         for (auto& o : objs_) {
             if (!o.trigger) continue;
             bool hit = false;
             for (int g : o.groups) if (spawned.count(g)) hit = true;
             if (!hit) continue;
-            bool has = false;
-            for (auto& kv : o.props) if (kv.first == 62) has = true;
-            if (!has) o.props.push_back({62, "1"});
+            bool hasSpawn = false, hasMulti = false;
+            for (auto& kv : o.props) {
+                if (kv.first == 62) hasSpawn = true;
+                if (kv.first == 87) hasMulti = true;
+            }
+            if (!hasSpawn) o.props.push_back({62, "1"});
+            if (!hasMulti) o.props.push_back({87, "1"});
         }
     }
 
@@ -1437,7 +1743,7 @@ private:
             "kA6", "0", "kA7", "0", "kA25", "0", "kA17", "0", "kA18", "0",
             "kS39", "0", "kA2", "0", "kA3", "0", "kA8", "0",
             "kA4", intToStr(speed_),
-            "kA9", "0", "kA10", "0", "kA22", "0",
+            "kA9", "0", "kA10", "0", "kA22", platformer_ ? "1" : "0",
             "kA23", "0", "kA24", "0",
             "kA27", "1", "kA40", "1", "kA41", "1", "kA42", "1",
             "kA28", "0", "kA29", "0",

@@ -26,7 +26,7 @@ struct CompileResult {
     std::string formattedError() const;
 };
 
-// Compile GDC+ source code into Geometry Dash 2.2 level data.
+// Compile GDC+ source code into Geometry Dash 2.2 / 2.2091 level data.
 CompileResult compile(const std::string& source);
 
 }  // namespace gdc
