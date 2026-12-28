@@ -91,11 +91,11 @@ The workflow uses the official [`geode-sdk/build-geode-mod`](https://github.com/
 The GDC+ compiler (`src/gdc_compiler.hpp`, `src/gdc_compiler.cpp`) is plain C++17/20 with no dependencies.
 
 ```bash
-g++ -std=c++20 -Isrc tests/test_compiler.cpp src/gdc_compiler.cpp -o /tmp/test_compiler
+g++ -std=c++20 -Isrc tests/test_compiler.cpp src/gdc_compiler.cpp src/level_pack.cpp -lz -o /tmp/test_compiler
 /tmp/test_compiler
 ```
 
-The tests compile the four examples from the GDC+ project (`/workspace/gdc-plus/examples`) and check that the level strings are byte-for-byte identical to the reference Python compiler `gdcplus.py`. They also cover coordinates, variables and math, loops, if/else, functions, nested groups, the original triggers, spawn chaining, header settings, GD 2.2 objects/triggers, named items, and `examples/chess.GDC`. Set `-DGDC_PLUS_DIR=/path/to/gdc-plus` if that project is somewhere else.
+The tests compile the four examples from the GDC+ project (`/workspace/gdc-plus/examples`) and check that the level strings are byte-for-byte identical to the reference Python compiler `gdcplus.py`. They also cover coordinates, variables and math, loops, if/else, functions, nested groups, the original triggers, spawn chaining, header settings, GD 2.2 objects/triggers, named items, `examples/chess.GDC` compile + gzip/Base64 pack round-trip, and malformed / huge / deeply nested inputs that must not crash. Set `-DGDC_PLUS_DIR=/path/to/gdc-plus` if that project is somewhere else.
 
 `tests/parity_fuzz.py` is a differential fuzzer. It feeds thousands of random GDC+ programs to both compilers and compares the output and the error messages.
 
@@ -103,6 +103,7 @@ The tests compile the four examples from the GDC+ project (`/workspace/gdc-plus/
 
 - `mod.json`, `CMakeLists.txt`: Geode mod metadata and build setup
 - `src/gdc_compiler.hpp`, `src/gdc_compiler.cpp`: the GDC+ compiler
+- `src/level_pack.hpp`, `src/level_pack.cpp`: gzip + URL-safe Base64 packing for local GD levels
 - `src/main.cpp`: the circular **+** button on My Levels, the GD Code+ popup, the built-in Code Editor (including **Save .GDC**), and writing the compiled level
 - `examples/chess.GDC`: playable platformer chess with a trigger-based bot opponent
 - `tests/`: compiler tests
