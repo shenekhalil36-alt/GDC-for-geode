@@ -69,3 +69,15 @@ jobs:
             Download `shene.gd-code-plus.geode` below and install it in Geode (on Android, move it into `/storage/emulated/0/Android/media/com.geode.launcher/game/geode/mods/` and restart Geometry Dash).
           files: ${{ steps.build.outputs.build-output }}/*.geode
           fail_on_unmatched_files: true
+
+      - name: Commit .geode to repository root
+        if: github.ref == 'refs/heads/main'
+        run: |
+          cp "${{ steps.build.outputs.build-output }}/shene.gd-code-plus.geode" ./shene.gd-code-plus.geode
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f shene.gd-code-plus.geode
+          if ! git diff --cached --quiet; then
+            git commit -m "Update shene.gd-code-plus.geode [skip ci]"
+            git push origin HEAD:main
+          fi

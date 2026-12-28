@@ -45,7 +45,7 @@ If the mod doesn't load, check Geode's installed mods list for an error message.
 ## Using it in Geometry Dash
 
 1. Open **Create → My Levels**, or open one of your levels so you are on its **Edit** screen.
-2. Tap the **GD Code+** button in the bottom-left corner.
+2. Tap the **GD Code+** button in the top-right corner.
 3. In the GD Code+ popup:
    1. **Pick .GDC File**: opens the system file picker, filtered to `.gdc` / `.GDC` files.
    2. **Choose a level**: use the ◀ ▶ arrows to step through your local created levels. The list also includes **+ New Level**, which creates a fresh level. If you opened the popup from a level's Edit screen, that level is already selected.

@@ -386,8 +386,9 @@ class $modify(GDCodePlusBrowserLayer, LevelBrowserLayer) {
             menu->setID("gd-code-plus-menu"_spr);
             auto btn = makeGDCodeButton(this, menu_selector(GDCodePlusBrowserLayer::onGDCodePlus), .7f);
             menu->addChild(btn);
-            // bottom-left corner, above the back button row
-            menu->setPosition({52.f, 24.f});
+            // top-right corner
+            auto winSize = CCDirector::sharedDirector()->getWinSize();
+            menu->setPosition({winSize.width - 52.f, winSize.height - 24.f});
             this->addChild(menu, 10);
         }
         return true;
@@ -408,8 +409,9 @@ class $modify(GDCodePlusEditLevelLayer, EditLevelLayer) {
             menu->setID("gd-code-plus-menu"_spr);
             auto btn = makeGDCodeButton(this, menu_selector(GDCodePlusEditLevelLayer::onGDCodePlus), .7f);
             menu->addChild(btn);
-            // bottom-left corner
-            menu->setPosition({52.f, 24.f});
+            // top-right corner
+            auto winSize = CCDirector::sharedDirector()->getWinSize();
+            menu->setPosition({winSize.width - 52.f, winSize.height - 24.f});
             this->addChild(menu, 10);
         }
         return true;
