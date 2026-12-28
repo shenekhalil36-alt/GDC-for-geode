@@ -4,6 +4,7 @@
 #include "gdc_compiler.hpp"
 #include "level_pack.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -175,6 +176,10 @@ int main() {
         check(!u.ok && u.errorLine == 3 && u.errorCol == 7 && u.errorMessage == "unknown name 'q'", "unknown name line/column: " + u.formattedError());
         auto z = gdc::compile("block(1 / 0, 0);");
         check(!z.ok && z.errorMessage == "division by zero", "division by zero");
+        auto inf = compileNoThrow(
+            "let x = 1000000000; for i in 0..8 { x = x * x; } block(x, 0);",
+            "infinite coordinate");
+        check(!inf.ok, "infinite coordinates fail cleanly: " + inf.formattedError());
         auto b = gdc::compile("for i in 0..3 {\n block(i, 0);\n");
         check(!b.ok && b.errorMessage.find("unclosed") != std::string::npos, "unclosed block");
         auto c = gdc::compile("let x = @;");
@@ -250,8 +255,20 @@ int main() {
         }
         check(!chess.empty(), "examples/chess.GDC can be read");
         check(chess.find("//") == std::string::npos, "chess.GDC has no // comments");
+        auto t0 = std::chrono::steady_clock::now();
         auto r = compileNoThrow(chess, "examples/chess.GDC");
+        auto packedTimed = r.ok ? gdc::packLevelString(r.fullLevelString) : std::string{};
+        auto t1 = std::chrono::steady_clock::now();
+        double chessMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
         check(r.ok, "examples/chess.GDC compiles: " + r.formattedError());
+        check(r.ok && !packedTimed.empty(), "examples/chess.GDC packs for the Convert benchmark");
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_UNDEFINED__)
+        constexpr double kChessBudgetMs = 2000.0;
+#else
+        constexpr double kChessBudgetMs = 250.0;
+#endif
+        check(chessMs < kChessBudgetMs, "examples/chess.GDC compile+pack stays under " +
+              std::to_string(static_cast<int>(kChessBudgetMs)) + " ms: " + std::to_string(chessMs) + " ms");
         check(r.ok && r.headerString.find("kA22,1") != std::string::npos, "chess level is platformer");
         check(r.ok && r.objectsString.find("1,211,") != std::string::npos, "chess board uses tile object 211");
         check(r.ok && r.objectsString.find("1,914,") != std::string::npos, "chess uses text objects");

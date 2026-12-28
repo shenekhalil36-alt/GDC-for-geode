@@ -62,9 +62,14 @@ std::string intToStr(long long v) { return std::to_string(v); }
 
 bool isIntegral(double v) { return std::isfinite(v) && v == std::floor(v); }
 
+bool fitsLongLong(double v) {
+    return std::isfinite(v) && v >= static_cast<double>(LLONG_MIN) && v < 9223372036854775808.0;
+}
+
 // Python: str(int(v)) when integral, else repr(v)
 std::string numText(double v) {
-    if (isIntegral(v) && std::fabs(v) < 1e18) return intToStr(static_cast<long long>(v));
+    if (!std::isfinite(v)) return "0";
+    if (isIntegral(v) && std::fabs(v) < 1e18 && fitsLongLong(v)) return intToStr(static_cast<long long>(v));
     char buf[64];
     std::snprintf(buf, sizeof buf, "%.17g", v);
     std::string s = buf;
@@ -74,7 +79,8 @@ std::string numText(double v) {
 
 // Python fmt_num
 std::string fmtNum(double v) {
-    if (isIntegral(v) && std::fabs(v) < 1e15) return intToStr(static_cast<long long>(v));
+    if (!std::isfinite(v)) return "0";
+    if (isIntegral(v) && std::fabs(v) < 1e15 && fitsLongLong(v)) return intToStr(static_cast<long long>(v));
     char buf[64];
     std::snprintf(buf, sizeof buf, "%.4f", v);
     std::string s = buf;
@@ -1115,10 +1121,14 @@ private:
         }
     }
 
-    static long long pyInt(double v) { return static_cast<long long>(std::trunc(v)); }
+    static long long pyInt(double v) {
+        if (!fitsLongLong(v)) return 0;
+        return static_cast<long long>(std::trunc(v));
+    }
 
     double asNumber(const Value& v, int line, int col, const std::string& what) {
         if (v.type != VT::Num) fail(what + " must be a number, got " + typeName(v) + " " + show(v), line, col);
+        if (!std::isfinite(v.num)) fail(what + " must be a finite number", line, col);
         return v.num;
     }
 
@@ -1446,10 +1456,14 @@ private:
         }
         double gx = asNumber(bound["x"].v, bound["x"].line, bound["x"].col, "x");
         double gy = asNumber(bound["y"].v, bound["y"].line, bound["y"].col, "y");
+        if (!std::isfinite(gx * GRID + 15) || !std::isfinite(gy * GRID + 15)) {
+            fail(call.str + "() coordinates are too large", call.line, call.col);
+        }
         int oid = def.id;
         if (call.str == "obj") {
-            oid = static_cast<int>(pyInt(asNumber(bound["id"].v, bound["id"].line, bound["id"].col, "id")));
-            if (oid < 1) fail("obj() id must be a positive Geometry Dash object ID", bound["id"].line, bound["id"].col);
+            long long rawId = pyInt(asNumber(bound["id"].v, bound["id"].line, bound["id"].col, "id"));
+            if (rawId < 1 || rawId > INT_MAX) fail("obj() id must be a positive Geometry Dash object ID", bound["id"].line, bound["id"].col);
+            oid = static_cast<int>(rawId);
         }
         std::string variant;
         if (std::find(positional.begin(), positional.end(), "kind") != positional.end()) {
@@ -1535,6 +1549,9 @@ private:
 
         double at = num("at");
         double gy = bound.count("y") ? num("y") : TRIGGER_GRID_Y;
+        if (!std::isfinite(at * GRID + 15) || !std::isfinite(gy * GRID + 15)) {
+            fail(call.str + "() coordinates are too large", call.line, call.col);
+        }
         std::vector<std::pair<int, std::string>> props;
         std::vector<int> groups = currentGroups();
         Placed p;
