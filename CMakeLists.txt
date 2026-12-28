@@ -8,7 +8,7 @@ else()
 endif()
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
-project(GDCodePlus VERSION 1.0.0)
+project(GDCodePlus VERSION 1.1.0)
 
 # All mod sources, including the standalone GDC+ compiler (src/gdc_compiler.cpp)
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS src/*.cpp)
@@ -32,4 +32,10 @@ if (ZLIB_LIB)
     target_link_libraries(${PROJECT_NAME} ${ZLIB_LIB})
 else()
     target_link_libraries(${PROJECT_NAME} z)
+endif()
+
+# GDC+ uses C++ exceptions for compile errors and function returns.
+# Keep unwind tables enabled on Android32 / Android64 NDK builds.
+if (NOT GEODE_DISABLE_EXCEPTION_HANDLING)
+    target_compile_options(${PROJECT_NAME} PRIVATE -fexceptions)
 endif()

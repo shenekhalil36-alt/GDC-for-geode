@@ -5,6 +5,7 @@
 #include "level_pack.hpp"
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -282,6 +283,61 @@ int main() {
         check(!packed.empty() && packed.rfind("H4sI", 0) == 0, "chess gzip+base64 pack starts with H4sI");
         check(gdc::unpackPackedLevelString(packed) == r.fullLevelString, "chess gzip+base64 pack round-trips with zero errors");
         check(gdc::looksLikeLevelString(r.fullLevelString), "chess full level string looks like GD 2.2091 data");
+        {
+            int parsed = 0, bad = 0, maxGroup = 0, maxKey = 0;
+            size_t start = 0;
+            std::string const& objs = r.objectsString;
+            while (start < objs.size()) {
+                auto end = objs.find(';', start);
+                size_t stop = end == std::string::npos ? objs.size() : end;
+                if (stop > start) {
+                    parsed++;
+                    std::vector<std::string> parts;
+                    std::string cur;
+                    for (size_t i = start; i < stop; i++) {
+                        if (objs[i] == ',') { parts.push_back(cur); cur.clear(); }
+                        else cur.push_back(objs[i]);
+                    }
+                    parts.push_back(cur);
+                    if (parts.size() < 6 || parts.size() % 2) bad++;
+                    for (size_t i = 0; i + 1 < parts.size(); i += 2) {
+                        int key = std::atoi(parts[i].c_str());
+                        if (key <= 0) bad++;
+                        maxKey = std::max(maxKey, key);
+                        std::string const& val = parts[i + 1];
+                        if (val.find("nan") != std::string::npos || val.find("inf") != std::string::npos ||
+                            val.find("NaN") != std::string::npos || val.find("Inf") != std::string::npos) bad++;
+                        if (key == 2 || key == 3) {
+                            char* endp = nullptr;
+                            double d = std::strtod(val.c_str(), &endp);
+                            if (!std::isfinite(d)) bad++;
+                        }
+                        if (key == 31) {
+                            if (val.empty()) bad++;
+                            for (char ch : val) {
+                                unsigned char c = static_cast<unsigned char>(ch);
+                                bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                                          (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=';
+                                if (!ok) bad++;
+                            }
+                        }
+                        if (key == 57) {
+                            std::string g;
+                            for (char c : val) {
+                                if (c == '.') { maxGroup = std::max(maxGroup, std::atoi(g.c_str())); g.clear(); }
+                                else g.push_back(c);
+                            }
+                            maxGroup = std::max(maxGroup, std::atoi(g.c_str()));
+                        }
+                    }
+                }
+                if (end == std::string::npos) break;
+                start = end + 1;
+            }
+            check(parsed == 3166 && bad == 0, "chess objects use valid GD 2.2091 keys, finite coords, and Base64 text");
+            check(maxGroup == 1026 && maxGroup <= 9999, "chess group IDs stay inside the GD 2.2 range");
+            check(maxKey <= 483, "chess object keys stay within known GD 2.2091 ids");
+        }
         std::string flat = chess;
         for (char& c : flat) if (c == '\n') c = ' ';
         auto one = compileNoThrow(flat, "flattened chess.GDC");
