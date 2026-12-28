@@ -16,6 +16,7 @@
 #include <Geode/utils/file.hpp>
 #include <Geode/utils/async.hpp>
 #include <Geode/utils/general.hpp>  // clipboard::read / clipboard::write (Geode 6.2.0)
+#include <Geode/loader/Loader.hpp>  // queueInMainThread (Geode 6.2.0)
 
 #include "gdc_compiler.hpp"
 #include "level_pack.hpp"
@@ -23,9 +24,10 @@
 #include <algorithm>
 #include <cctype>
 #include <exception>
-#include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
+#include <pthread.h>
 #include <string>
 #include <vector>
 
@@ -38,10 +40,11 @@ constexpr char const* kAsciiFilter =
     " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
 constexpr size_t kMaxSourceBytes = 8u * 1024u * 1024u;
 constexpr size_t kMaxPersistedEditorBytes = 64u * 1024u;
-constexpr int kMaxEditorPreviewLines = 200;
+constexpr int kEditorPageSize = 100;
 constexpr size_t kMaxAlertChars = 700;
 constexpr size_t kMaxInputChars = 240;
 constexpr size_t kMaxLabelChars = 80;
+constexpr size_t kConvertStackBytes = 2u * 1024u * 1024u;
 
 constexpr char const* kStarterTemplate =
     "level \"My GDC Level\" {\n"
@@ -89,6 +92,8 @@ std::string levelNameOf(GJGameLevel* level) {
 }
 
 // Counts the object entries ("...;") after the level header.
+// Walks the string in place so a 200 KB chess level never allocates one
+// substring per object on Android32.
 int countObjects(std::string const& levelString) {
     auto headerEnd = levelString.find(';');
     if (headerEnd == std::string::npos) return 0;
@@ -96,8 +101,16 @@ int countObjects(std::string const& levelString) {
     size_t start = headerEnd + 1;
     while (start < levelString.size()) {
         auto end = levelString.find(';', start);
-        std::string entry = levelString.substr(start, end == std::string::npos ? std::string::npos : end - start);
-        if (entry.find_first_not_of(" \t\r\n") != std::string::npos) count++;
+        size_t stop = end == std::string::npos ? levelString.size() : end;
+        bool nonempty = false;
+        for (size_t i = start; i < stop; i++) {
+            char c = levelString[i];
+            if (c != ' ' && c != '\t' && c != '\r' && c != '\n') {
+                nonempty = true;
+                break;
+            }
+        }
+        if (nonempty) count++;
         if (end == std::string::npos) break;
         start = end + 1;
     }
@@ -115,6 +128,16 @@ std::vector<GJGameLevel*> localLevels() {
 }
 
 void showAlert(char const* title, std::string const& text) {
+    // FLAlertLayer / MultilineBitmapFont treat '<' and '>' as colour tags.
+    // Unescaped filename or level-name characters have crashed Android.
+    std::string safe = sanitizeAlertText(text);
+    if (safe.empty()) safe = " ";
+    if (auto alert = FLAlertLayer::create(title, safe.c_str(), "OK")) {
+        alert->show();
+    }
+}
+
+void showTaggedAlert(char const* title, std::string const& text) {
     std::string safe = text;
     if (safe.size() > kMaxAlertChars) safe = truncateForUi(safe, kMaxAlertChars);
     if (safe.empty()) safe = " ";
@@ -154,19 +177,8 @@ bool looksLikeLevelString(std::string const& value) {
 }
 
 // GD 2.2091 / Geode 6.2.0 Android32 + Android64:
-// ZipUtils::compressString / decompressString are linked from libcocos2dcpp.so.
-// Packing always uses the standalone C++ gzip + URL-safe Base64 path so Convert
-// never calls GD's closed-source compressor (level -1 has crashed on Android).
-std::string tryDecompressLevelString(std::string const& stored, bool encrypt, int key) {
-    if (stored.empty()) return {};
-    try {
-        auto decoded = ZipUtils::decompressString(stored, encrypt, key);
-        return looksLikeLevelString(decoded) ? decoded : std::string{};
-    } catch (...) {
-        return {};
-    }
-}
-
+// Packing and unpacking always use the standalone C++ gzip + URL-safe Base64
+// path so Convert never calls GD's closed-source ZipUtils compressor.
 std::string unpackLevelString(std::string const& stored) {
     try {
         if (stored.empty()) return {};
@@ -176,11 +188,8 @@ std::string unpackLevelString(std::string const& stored) {
         // and for already-unpacked GD level data.
         if (auto unpacked = gdc::unpackPackedLevelString(stored); !unpacked.empty()) return unpacked;
 
-        // Existing local levels that C++ could not unpack: try GD's decompressor.
-        if (auto decoded = tryDecompressLevelString(stored, false, 0); !decoded.empty()) return decoded;
-        if (auto decoded = tryDecompressLevelString(stored, false, 11); !decoded.empty()) return decoded;
-        if (auto decoded = tryDecompressLevelString(stored, true, 0); !decoded.empty()) return decoded;
-        if (auto decoded = tryDecompressLevelString(stored, true, 11); !decoded.empty()) return decoded;
+        // Do not call ZipUtils::decompressString here. Convert must stay on the
+        // standalone C++ unpacker so Android never enters GD's closed compressor.
         return {};
     } catch (...) {
         return {};
@@ -320,6 +329,7 @@ protected:
     bool m_previewOnly = false;
     bool m_closed = false;
     int m_selectedLine = -1;
+    int m_page = 0;
     std::function<void(std::string)> m_onSave;
     // Keeps the save-file picker task alive; cancelled automatically when the popup closes.
     async::TaskHolder<file::PickResult> m_saveTask;
@@ -328,6 +338,7 @@ protected:
     CCMenu* m_lineMenu = nullptr;
     TextInput* m_input = nullptr;
     CCLabelBMFont* m_statusLabel = nullptr;
+    CCLabelBMFont* m_pageLabel = nullptr;
 
     static constexpr float kPanelW = 428.f;
     static constexpr float kPanelH = 138.f;
@@ -403,6 +414,29 @@ protected:
         m_statusLabel->setPosition({cx, 60.f});
         m_mainLayer->addChild(m_statusLabel);
 
+        auto prevPageSpr = ButtonSprite::create("Prev", "goldFont.fnt", "GJ_button_04.png", .6f);
+        if (!prevPageSpr) return false;
+        prevPageSpr->setScale(.42f);
+        auto prevPageBtn = CCMenuItemSpriteExtra::create(prevPageSpr, this, menu_selector(GDCodeEditorPopup::onPrevPage));
+        if (!prevPageBtn) return false;
+        prevPageBtn->setPosition({cx - 150.f, 60.f});
+        m_buttonMenu->addChild(prevPageBtn);
+
+        auto nextPageSpr = ButtonSprite::create("Next", "goldFont.fnt", "GJ_button_04.png", .6f);
+        if (!nextPageSpr) return false;
+        nextPageSpr->setScale(.42f);
+        auto nextPageBtn = CCMenuItemSpriteExtra::create(nextPageSpr, this, menu_selector(GDCodeEditorPopup::onNextPage));
+        if (!nextPageBtn) return false;
+        nextPageBtn->setPosition({cx + 150.f, 60.f});
+        m_buttonMenu->addChild(nextPageBtn);
+
+        m_pageLabel = CCLabelBMFont::create(" ", "chatFont.fnt");
+        if (m_pageLabel) {
+            m_pageLabel->setScale(.45f);
+            m_pageLabel->setPosition({cx, 46.f});
+            m_mainLayer->addChild(m_pageLabel);
+        }
+
         // Six toolbar buttons have to fit the 460-wide popup on Android, so
         // "Save & Close" is shortened to "Done" and the row is spaced from the
         // measured button widths instead of fixed offsets.
@@ -448,33 +482,37 @@ protected:
             x += tool.width + gap;
         }
 
-        if (m_previewOnly) {
-            setStatus(fmt::format("{} lines loaded. Preview is truncated.", countLines(m_fullCode)));
-        }
         refreshViewer(true);
         return true;
     }
 
     std::string currentCode() const {
-        if (m_previewOnly) return m_fullCode;
         return joinLines(m_lines);
+    }
+
+    int pageCount() const {
+        if (m_lines.empty()) return 1;
+        return static_cast<int>((m_lines.size() + static_cast<size_t>(kEditorPageSize) - 1) / static_cast<size_t>(kEditorPageSize));
+    }
+
+    void clampPage() {
+        int pages = pageCount();
+        if (m_page < 0) m_page = 0;
+        if (m_page >= pages) m_page = pages - 1;
     }
 
     void adoptCode(std::string code) {
         m_fullCode = stripUtf8Bom(normalizeNewlines(std::move(code)));
-        m_previewOnly = countLines(m_fullCode) > kMaxEditorPreviewLines || m_fullCode.size() > 24u * 1024u;
-        if (m_previewOnly) {
-            m_lines.clear();
-            m_selectedLine = -1;
-        } else {
-            m_lines = splitLines(m_fullCode);
-        }
+        m_previewOnly = false;
+        m_lines = splitLines(m_fullCode);
+        m_selectedLine = -1;
+        m_page = 0;
     }
 
     // Android TextInput can still hold typed/pasted text that was never added
     // with + Line / Set. Keep that text instead of dropping it on Done/close.
     void flushPendingInput() {
-        if (!m_input || m_previewOnly) return;
+        if (!m_input) return;
         std::string text = m_input->getString();
         if (text.empty()) return;
         text = stripUtf8Bom(normalizeNewlines(std::move(text)));
@@ -514,28 +552,21 @@ protected:
 
         float viewW = m_scroll->getContentSize().width;
         float viewH = m_scroll->getContentSize().height;
-        size_t visibleLines = m_previewOnly ? 0 : std::min(m_lines.size(), static_cast<size_t>(kMaxEditorPreviewLines));
+        clampPage();
+        size_t pageStart = static_cast<size_t>(m_page) * static_cast<size_t>(kEditorPageSize);
+        size_t visibleLines = 0;
+        if (!m_lines.empty() && pageStart < m_lines.size()) {
+            visibleLines = std::min(m_lines.size() - pageStart, static_cast<size_t>(kEditorPageSize));
+        }
         float contentH = std::max(viewH, static_cast<float>(visibleLines) * kLineH + 4.f);
-        if (m_previewOnly || m_lines.empty()) contentH = viewH;
+        if (m_lines.empty()) contentH = viewH;
         m_scroll->m_contentLayer->setContentSize({viewW, contentH});
         m_lineMenu->setContentSize({viewW, contentH});
+        if (m_pageLabel) {
+            m_pageLabel->setString(fmt::format("Page {} / {}  ({} lines)", m_page + 1, pageCount(), m_lines.size()).c_str());
+        }
 
-        if (m_previewOnly) {
-            auto hint = CCLabelBMFont::create(
-                fmt::format(
-                    "Loaded {} lines ({} KB).\nThe full file is kept for Convert & Export.\nThis preview is truncated so the editor cannot crash.",
-                    countLines(m_fullCode),
-                    std::max<size_t>(1, (m_fullCode.size() + 1023) / 1024)
-                ).c_str(),
-                "chatFont.fnt");
-            if (hint) {
-                hint->setScale(.55f);
-                hint->setPosition({viewW / 2.f, viewH / 2.f});
-                hint->setTag(42);
-                hint->limitLabelWidth(viewW - 16.f, .55f, .2f);
-                m_scroll->m_contentLayer->addChild(hint);
-            }
-        } else if (m_lines.empty()) {
+        if (m_lines.empty()) {
             auto hint = CCLabelBMFont::create(
                 "No code yet. Type a line below, tap Paste, or tap Template.",
                 "chatFont.fnt");
@@ -547,7 +578,8 @@ protected:
                 m_scroll->m_contentLayer->addChild(hint);
             }
         } else {
-            for (size_t i = 0; i < visibleLines; i++) {
+            for (size_t rowIndex = 0; rowIndex < visibleLines; rowIndex++) {
+                size_t i = pageStart + rowIndex;
                 bool selected = static_cast<int>(i) == m_selectedLine;
                 auto row = CCScale9Sprite::create("square02b_001.png");
                 if (!row) continue;
@@ -569,7 +601,7 @@ protected:
                 auto item = CCMenuItemSpriteExtra::create(row, this, menu_selector(GDCodeEditorPopup::onSelectLine));
                 if (!item) continue;
                 item->setTag(static_cast<int>(i));
-                item->setPosition({viewW / 2.f, contentH - (static_cast<float>(i) + .5f) * kLineH - 2.f});
+                item->setPosition({viewW / 2.f, contentH - (static_cast<float>(rowIndex) + .5f) * kLineH - 2.f});
                 m_lineMenu->addChild(item);
             }
         }
@@ -578,21 +610,28 @@ protected:
         else m_scroll->scrollToFromTop(keepScroll);
     }
 
+    void onPrevPage(CCObject*) {
+        if (m_page > 0) m_page--;
+        refreshViewer(true);
+    }
+
+    void onNextPage(CCObject*) {
+        if (m_page + 1 < pageCount()) m_page++;
+        refreshViewer(true);
+    }
+
     void onSelectLine(CCObject* sender) {
         if (!sender) return;
         int index = sender->getTag();
         if (index < 0 || index >= static_cast<int>(m_lines.size())) return;
         m_selectedLine = index;
+        m_page = index / kEditorPageSize;
         if (m_input) m_input->setString(m_lines[index]);
         setStatus(fmt::format("Selected line {}", index + 1));
         refreshViewer(false);
     }
 
     void onAddLine(CCObject*) {
-        if (m_previewOnly) {
-            showAlert("Code Editor", "This file is too large to edit line by line. Convert & Export still uses the full code.");
-            return;
-        }
         std::string text = m_input ? m_input->getString() : "";
         if (m_selectedLine >= 0 && m_selectedLine < static_cast<int>(m_lines.size())) {
             m_lines.insert(m_lines.begin() + m_selectedLine + 1, text);
@@ -603,15 +642,12 @@ protected:
         }
         if (m_input) m_input->setString("");
         persistBuffer();
+        m_page = m_selectedLine / kEditorPageSize;
         setStatus(fmt::format("Added line {}", m_selectedLine + 1));
         refreshViewer(false);
     }
 
     void onSetLine(CCObject*) {
-        if (m_previewOnly) {
-            showAlert("Code Editor", "This file is too large to edit line by line. Convert & Export still uses the full code.");
-            return;
-        }
         std::string text = m_input ? m_input->getString() : "";
         if (m_selectedLine >= 0 && m_selectedLine < static_cast<int>(m_lines.size())) {
             m_lines[m_selectedLine] = text;
@@ -622,14 +658,11 @@ protected:
             setStatus(fmt::format("Added line {}", m_selectedLine + 1));
         }
         persistBuffer();
+        m_page = m_selectedLine / kEditorPageSize;
         refreshViewer(false);
     }
 
     void onDeleteLine(CCObject*) {
-        if (m_previewOnly) {
-            showAlert("Code Editor", "This file is too large to edit line by line. Convert & Export still uses the full code.");
-            return;
-        }
         if (m_lines.empty()) {
             setStatus("Nothing to delete");
             return;
@@ -647,6 +680,8 @@ protected:
             else m_input->setString("");
         }
         persistBuffer();
+        if (m_selectedLine >= 0) m_page = m_selectedLine / kEditorPageSize;
+        else m_page = 0;
         setStatus(fmt::format("Deleted line {}", index + 1));
         refreshViewer(false);
     }
@@ -692,6 +727,7 @@ protected:
         m_fullCode.clear();
         m_previewOnly = false;
         m_selectedLine = -1;
+        m_page = 0;
         if (m_input) m_input->setString("");
         persistBuffer();
         setStatus("Cleared all lines");
@@ -722,7 +758,7 @@ protected:
     void onGdcSavePicked(file::PickResult result) {
         if (m_closed) return;
         if (result.isErr()) {
-            showAlert("Code Editor", "Could not open the save picker:\n" + std::string(result.unwrapErr()));
+            showAlert("Code Editor", "Could not open the save picker:\n" + sanitizeAlertText(std::string(result.unwrapErr())));
             return;
         }
         auto picked = std::move(result).unwrap();
@@ -734,7 +770,7 @@ protected:
         std::string code = currentCode();
         auto write = looksLikeUriPath(path) ? file::writeString(*picked, code) : file::writeString(path, code);
         if (write.isErr()) {
-            showAlert("Code Editor", "Could not save the .GDC file:\n" + std::string(write.unwrapErr()));
+            showAlert("Code Editor", "Could not save the .GDC file:\n" + sanitizeAlertText(std::string(write.unwrapErr())));
             return;
         }
 
@@ -742,7 +778,7 @@ protected:
         auto name = fileNameOfPath(path);
         if (looksLikeUriPath(path) || name.empty()) name = "GDC file";
         setStatus(fmt::format("Saved {}", name));
-        showAlert("Code Editor", fmt::format("Saved the GDC+ code to <cy>{}</c>.", sanitizeAlertText(name)));
+        showTaggedAlert("Code Editor", fmt::format("Saved the GDC+ code to <cy>{}</c>.", sanitizeAlertText(name)));
     }
 
     void commitAndNotify() {
@@ -792,10 +828,12 @@ protected:
 
     std::string m_code;
     std::string m_sourceLabel;
-    std::optional<std::filesystem::path> m_file;
+    std::string m_filePath;
     std::vector<Ref<GJGameLevel>> m_levels;
+    Ref<GJGameLevel> m_convertLevel;
     bool m_closed = false;
     bool m_converting = false;
+    bool m_convertCreated = false;
     // Keeps the file picker task alive; cancelled automatically when the popup closes.
     async::TaskHolder<file::PickResult> m_pickTask;
 
@@ -807,7 +845,7 @@ protected:
 
     // Builds the popup contents (Geode v6 Popup has no setup() hook, so create() calls this after init).
     bool setup() {
-        this->setTitle("GD Code+");
+        this->setTitle("GD Code+ v1.1.0");
         if (!m_buttonMenu || !m_mainLayer) return false;
 
         // m_buttonMenu covers the whole popup; anchor it bottom-left so positions
@@ -955,7 +993,7 @@ protected:
         persistEditorCode(m_code);
         if (isBlank(m_code)) {
             m_sourceLabel.clear();
-            m_file.reset();
+            m_filePath.clear();
         } else {
             m_sourceLabel = editorStatusLabel(m_code);
         }
@@ -1029,7 +1067,13 @@ protected:
         Ref<GDCodePlusPopup> self = this;
         m_pickTask.spawn(file::pick(file::PickMode::OpenFile, options), [self](file::PickResult result) {
             if (!self || self->m_closed) return;
-            self->onFilePicked(std::move(result));
+            try {
+                self->onFilePicked(std::move(result));
+            } catch (std::exception const& e) {
+                showAlert("GD Code+", std::string("Could not load the picked file:\n") + sanitizeAlertText(e.what()));
+            } catch (...) {
+                showAlert("GD Code+", "Could not load the picked file.");
+            }
         });
     }
 
@@ -1043,9 +1087,10 @@ protected:
         if (!picked) return;  // cancelled
 
         logPhase("pick-done");
+        // Keep the Android SAF / temp path as a plain string. Convert never
+        // needs std::filesystem::path, and constructing one from a content URI
+        // is unnecessary work on the UI thread.
         auto path = picked->string();
-        // Geode 6.2.0 file::readString takes asp::fs::PathView. Pass the picked
-        // path object so Android SAF / temp-copy paths are not rewritten.
         auto read = file::readString(*picked);
         if (read.isErr()) {
             showAlert("GD Code+", "Could not read the file:\n" + sanitizeAlertText(std::string(read.unwrapErr())));
@@ -1059,7 +1104,7 @@ protected:
             return;
         }
 
-        m_file = std::filesystem::path(path);
+        m_filePath = path;
         m_code = stripUtf8Bom(normalizeNewlines(std::move(source)));
         // Keep the picked file in memory for Convert & Export. Do not write a
         // 232 KB chess.GDC (or any picked file) into saved.json on the main thread.
@@ -1099,26 +1144,64 @@ protected:
         if (m_converting) return;
         m_converting = true;
         try {
-            convertNow();
+            startConvert();
         } catch (std::exception const& e) {
+            m_converting = false;
+            m_convertLevel = nullptr;
             showAlert("GD Code+", std::string("Convert & Export failed:\n") + sanitizeAlertText(e.what()));
         } catch (...) {
+            m_converting = false;
+            m_convertLevel = nullptr;
             showAlert("GD Code+", "Convert & Export failed with an unexpected error. The level was not changed.");
         }
-        m_converting = false;
     }
 
-    // examples/chess.GDC compiles + packs in well under 250 ms, and the 256 KB
-    // stack test already covers Android UI-thread stack size. Keep every
-    // Cocos2d / GD object on the main thread: CCObject::retain/release are not
-    // thread-safe, so Convert must not capture Ref<> into a worker.
-    void convertNow() {
+    struct ConvertThreadState {
+        ConvertJob job;
+        ConvertOutcome outcome;
+        GDCodePlusPopup* popup = nullptr;
+    };
+
+    static void* convertThreadMain(void* raw) {
+        auto* state = static_cast<ConvertThreadState*>(raw);
+        try {
+            state->outcome = runConvertJob(state->job);
+        } catch (...) {
+            state->outcome.ok = false;
+            state->outcome.errorTitle = "GD Code+";
+            state->outcome.errorText = "Convert & Export failed with an unexpected error. The level was not changed.";
+        }
+        queueInMainThread([state]() {
+            auto* popup = state->popup;
+            ConvertOutcome outcome = std::move(state->outcome);
+            delete state;
+            if (!popup) return;
+            try {
+                popup->finishConvert(std::move(outcome));
+            } catch (...) {
+                popup->m_converting = false;
+                popup->m_convertLevel = nullptr;
+                if (!popup->m_closed) {
+                    showAlert("GD Code+", "Convert & Export failed with an unexpected error. The level was not changed.");
+                }
+            }
+            popup->release();
+        });
+        return nullptr;
+    }
+
+    // Compile + gzip/base64 run on a dedicated 2 MB pthread that never touches
+    // Cocos2d / GD objects. CCObject::retain/release stay on the main thread:
+    // the popup is retained here, and the worker only copies plain strings.
+    void startConvert() {
         logPhase("convert-start");
         if (isBlank(m_code)) {
-            showAlert("GD Code+", "Pick a <cy>.GDC</c> file or write code in the <cg>Code Editor</c> first.");
+            m_converting = false;
+            showTaggedAlert("GD Code+", "Pick a <cy>.GDC</c> file or write code in the <cg>Code Editor</c> first.");
             return;
         }
         if (m_code.size() > kMaxSourceBytes) {
+            m_converting = false;
             showAlert("GD Code+", "That GDC+ source is too large to convert.");
             return;
         }
@@ -1129,6 +1212,7 @@ protected:
         if (m_index < 0) {
             auto* manager = GameLevelManager::sharedState();
             if (!manager) {
+                m_converting = false;
                 showAlert("GD Code+", "Geometry Dash could not create a new level right now.");
                 return;
             }
@@ -1139,6 +1223,7 @@ protected:
             if (m_index < static_cast<int>(m_levels.size())) level = m_levels[m_index];
         }
         if (!level) {
+            m_converting = false;
             showAlert("GD Code+", "That level could not be found. Please choose another level.");
             refreshLevels();
             return;
@@ -1155,21 +1240,66 @@ protected:
             if (!stored.empty()) {
                 job.existing = unpackLevelString(stored);
                 if (job.existing.empty()) {
+                    m_converting = false;
                     showAlert("GD Code+", "The chosen level's data could not be read, so nothing was changed.");
                     return;
                 }
             }
         }
 
-        logPhase("compile-start");
-        ConvertOutcome outcome = runConvertJob(job);
-        logPhase("compile-done");
-        if (!outcome.ok) {
-            logPhase("alert-show");
-            showAlert(outcome.errorTitle.empty() ? "GD Code+" : outcome.errorTitle.c_str(), outcome.errorText);
+        m_convertLevel = level;
+        m_convertCreated = created;
+
+        auto* state = new ConvertThreadState();
+        state->job = std::move(job);
+        state->popup = this;
+        this->retain();
+
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, kConvertStackBytes);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        pthread_t thread{};
+        int started = pthread_create(&thread, &attr, &GDCodePlusPopup::convertThreadMain, state);
+        pthread_attr_destroy(&attr);
+        if (started != 0) {
+            this->release();
+            delete state;
+            m_converting = false;
+            m_convertLevel = nullptr;
+            showAlert("GD Code+", "Convert & Export could not start a worker thread.");
             return;
         }
+        logPhase("compile-start");
+    }
+
+    void finishConvert(ConvertOutcome outcome) {
+        m_converting = false;
+        Ref<GJGameLevel> level = m_convertLevel;
+        bool created = m_convertCreated;
+        m_convertLevel = nullptr;
+
+        if (!outcome.ok) {
+            logPhase("alert-show");
+            if (!m_closed) {
+                if (outcome.compileError) {
+                    showTaggedAlert(outcome.errorTitle.empty() ? "GDC+ Error" : outcome.errorTitle.c_str(), outcome.errorText);
+                } else {
+                    showAlert(outcome.errorTitle.empty() ? "GD Code+" : outcome.errorTitle.c_str(), outcome.errorText);
+                }
+            }
+            return;
+        }
+        logPhase("compile-done");
         logPhase("pack-done");
+
+        if (!level) {
+            if (!m_closed) {
+                showAlert("GD Code+", "That level could not be found. Please choose another level.");
+                refreshLevels();
+            }
+            return;
+        }
 
         if (created && !outcome.levelName.empty()) {
             level->m_levelName = truncateForUi(outcome.levelName, kMaxLabelChars);
@@ -1180,11 +1310,16 @@ protected:
         level->m_levelString = outcome.packed;
         if (gdc::unpackPackedLevelString(level->m_levelString) != outcome.unpacked) {
             level->m_levelString = previous;
-            showAlert("GD Code+", "The converted level could not be stored in a form Geometry Dash can open.");
+            if (!m_closed) {
+                showAlert("GD Code+", "The converted level could not be stored in a form Geometry Dash can open.");
+            }
             return;
         }
 
-        level->setObjectCount(outcome.totalObjects);
+        // Geode 6.2.0 Android32/64 reconstructs setObjectCount as m_objectCount = n.
+        // Write the SeedValueRSV field directly so Convert never depends on an
+        // out-of-line stub. refreshLevels already reads this field successfully.
+        level->m_objectCount = outcome.totalObjects;
         level->m_levelType = GJLevelType::Editor;
         level->m_isEditable = true;
         level->m_levelNotDownloaded = false;
@@ -1204,13 +1339,13 @@ protected:
         std::string target = sanitizeAlertText(levelNameOf(level.data()));
         std::string sourceName = sanitizeAlertText(outcome.sourceName.empty() ? "GDC+ code" : outcome.sourceName);
         logPhase("alert-show");
-        showAlert("GD Code+", fmt::format(
+        showTaggedAlert("GD Code+", fmt::format(
             "Converted <cy>{}</c> into <cg>{}</c>{}.\n\n"
             "<cg>{}</c> blocks and <cg>{}</c> triggers {} ({} groups).\n"
             "The level now has <cy>{}</c> objects.",
             sourceName, target, created ? " (new level)" : "",
             outcome.objectCount, outcome.triggerCount,
-            job.replace ? "written" : "added", outcome.groupCount,
+            outcome.replace ? "written" : "added", outcome.groupCount,
             static_cast<int>(level->m_objectCount)));
 
         if (created) {
