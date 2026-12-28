@@ -1,8 +1,9 @@
 // GD Code+ - a Geode mod for Geometry Dash 2.2091 (Geode 6.2.0) by Shene Khalil.
 //
 // Adds a "GD Code+" button to the My Levels browser and to the Edit Level screen.
-// The button opens a popup where you pick a .GDC file, choose one of your local
-// levels (or a new one), choose Replace / Append, and press "Convert & Export".
+// The button opens a popup where you can pick a .GDC file or write GDC+ code in
+// the built-in Code Editor, choose one of your local levels (or a new one),
+// choose Replace / Append, and press "Convert & Export".
 // The embedded GDC+ compiler (gdc_compiler.cpp) turns the code into Geometry Dash
 // blocks and triggers, which are written into the chosen level.
 
@@ -10,12 +11,17 @@
 #include <Geode/modify/LevelBrowserLayer.hpp>
 #include <Geode/modify/EditLevelLayer.hpp>
 #include <Geode/ui/Popup.hpp>
+#include <Geode/ui/TextInput.hpp>
+#include <Geode/ui/ScrollLayer.hpp>
 #include <Geode/utils/file.hpp>
 #include <Geode/utils/async.hpp>
+#include <Geode/utils/general.hpp>  // clipboard::read / clipboard::write (Geode 6.2.0)
 
 #include "gdc_compiler.hpp"
 
+#include <algorithm>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -24,6 +30,27 @@ using namespace geode::prelude;
 
 namespace {
 
+constexpr char const* kEditorCodeKey = "editor-code";
+constexpr char const* kAsciiFilter =
+    " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+
+constexpr char const* kStarterTemplate =
+    "level \"My GDC Level\" {\n"
+    "    speed: 1x;\n"
+    "    bg: #14182E;\n"
+    "    ground: #1F264A;\n"
+    "}\n"
+    "\n"
+    "for i in 0..8 {\n"
+    "    block(i, 0);\n"
+    "}\n"
+    "spike(3, 1);\n"
+    "spike(6, 1);\n"
+    "group glow {\n"
+    "    block(9, 1);\n"
+    "    block(9, 2);\n"
+    "}\n"
+    "move(at: 4, group: glow, dy: 2, time: 1);\n";
 
 std::string levelNameOf(GJGameLevel* level) {
     if (!level) return "";
@@ -61,7 +88,359 @@ void showAlert(char const* title, std::string const& text) {
     FLAlertLayer::create(title, text.c_str(), "OK")->show();
 }
 
+std::string stripUtf8Bom(std::string source) {
+    if (source.size() >= 3 && static_cast<unsigned char>(source[0]) == 0xEF &&
+        static_cast<unsigned char>(source[1]) == 0xBB && static_cast<unsigned char>(source[2]) == 0xBF) {
+        source.erase(0, 3);
+    }
+    return source;
+}
+
+std::string normalizeNewlines(std::string source) {
+    std::string out;
+    out.reserve(source.size());
+    for (size_t i = 0; i < source.size(); i++) {
+        if (source[i] == '\r') {
+            if (i + 1 < source.size() && source[i + 1] == '\n') continue;
+            out.push_back('\n');
+        } else {
+            out.push_back(source[i]);
+        }
+    }
+    return out;
+}
+
+bool isBlank(std::string const& source) {
+    return source.find_first_not_of(" \t\r\n") == std::string::npos;
+}
+
+std::vector<std::string> splitLines(std::string const& code) {
+    std::vector<std::string> lines;
+    if (code.empty()) return lines;
+    std::string current;
+    for (char c : code) {
+        if (c == '\n') {
+            lines.push_back(current);
+            current.clear();
+        } else if (c != '\r') {
+            current.push_back(c);
+        }
+    }
+    if (!current.empty() || lines.empty()) lines.push_back(current);
+    return lines;
+}
+
+std::string joinLines(std::vector<std::string> const& lines) {
+    std::string out;
+    for (size_t i = 0; i < lines.size(); i++) {
+        if (i) out.push_back('\n');
+        out += lines[i];
+    }
+    return out;
+}
+
+int countLines(std::string const& code) {
+    return static_cast<int>(splitLines(normalizeNewlines(code)).size());
+}
+
+void persistEditorCode(std::string const& code) {
+    Mod::get()->setSavedValue<std::string>(kEditorCodeKey, code);
+}
+
+std::string editorStatusLabel(std::string const& code) {
+    int n = countLines(code);
+    return fmt::format("Editor: {} line{}", n, n == 1 ? "" : "s");
+}
+
 }  // namespace
+
+// ---------------------------------------------------------------------------
+// Built-in GDC+ code editor
+// ---------------------------------------------------------------------------
+
+class GDCodeEditorPopup : public geode::Popup {
+protected:
+    std::vector<std::string> m_lines;
+    int m_selectedLine = -1;
+    std::function<void(std::string)> m_onSave;
+
+    ScrollLayer* m_scroll = nullptr;
+    CCMenu* m_lineMenu = nullptr;
+    TextInput* m_input = nullptr;
+    CCLabelBMFont* m_statusLabel = nullptr;
+
+    static constexpr float kPanelW = 428.f;
+    static constexpr float kPanelH = 138.f;
+    static constexpr float kLineH = 16.f;
+
+    bool setup() {
+        this->setTitle("GDC+ Code Editor");
+
+        m_buttonMenu->setAnchorPoint({0.f, 0.f});
+        m_buttonMenu->setPosition({0.f, 0.f});
+        m_buttonMenu->setContentSize(m_size);
+        float cx = m_size.width / 2.f;
+
+        auto panel = CCScale9Sprite::create("square02b_001.png");
+        panel->setContentSize({kPanelW, kPanelH});
+        panel->setColor({0, 0, 0});
+        panel->setOpacity(150);
+        panel->setPosition({cx, 180.f});
+        m_mainLayer->addChild(panel);
+
+        float scrollW = kPanelW - 8.f;
+        float scrollH = kPanelH - 8.f;
+        m_scroll = ScrollLayer::create({scrollW, scrollH});
+        m_scroll->setPosition({cx - scrollW / 2.f, 180.f - scrollH / 2.f});
+        m_mainLayer->addChild(m_scroll);
+
+        m_lineMenu = CCMenu::create();
+        m_lineMenu->setAnchorPoint({0.f, 0.f});
+        m_lineMenu->setPosition({0.f, 0.f});
+        m_scroll->m_contentLayer->addChild(m_lineMenu);
+
+        m_input = TextInput::create(310.f, "Type a GDC+ line...", "chatFont.fnt");
+        m_input->setDisplayEmojis(false);
+        m_input->setFilter(kAsciiFilter);
+        m_input->setMaxCharCount(0);
+        m_input->setPosition({cx - 58.f, 86.f});
+        m_input->setEnterCallback([this](std::string const&) { this->onAddLine(nullptr); });
+        m_mainLayer->addChild(m_input);
+
+        auto addSpr = ButtonSprite::create("+ Line", "goldFont.fnt", "GJ_button_01.png", .7f);
+        addSpr->setScale(.55f);
+        auto addBtn = CCMenuItemSpriteExtra::create(addSpr, this, menu_selector(GDCodeEditorPopup::onAddLine));
+        addBtn->setPosition({cx + 128.f, 86.f});
+        m_buttonMenu->addChild(addBtn);
+
+        auto setSpr = ButtonSprite::create("Set", "goldFont.fnt", "GJ_button_02.png", .7f);
+        setSpr->setScale(.55f);
+        auto setBtn = CCMenuItemSpriteExtra::create(setSpr, this, menu_selector(GDCodeEditorPopup::onSetLine));
+        setBtn->setPosition({cx + 176.f, 86.f});
+        m_buttonMenu->addChild(setBtn);
+
+        auto delSpr = ButtonSprite::create("Del", "goldFont.fnt", "GJ_button_06.png", .7f);
+        delSpr->setScale(.55f);
+        auto delBtn = CCMenuItemSpriteExtra::create(delSpr, this, menu_selector(GDCodeEditorPopup::onDeleteLine));
+        delBtn->setPosition({cx + 214.f, 86.f});
+        m_buttonMenu->addChild(delBtn);
+
+        m_statusLabel = CCLabelBMFont::create("Tap a line to edit it", "chatFont.fnt");
+        m_statusLabel->setScale(.55f);
+        m_statusLabel->setPosition({cx, 60.f});
+        m_mainLayer->addChild(m_statusLabel);
+
+        auto makeTool = [&](char const* text, char const* bg, float x, SEL_MenuHandler sel) {
+            auto spr = ButtonSprite::create(text, "goldFont.fnt", bg, .7f);
+            spr->setScale(.58f);
+            auto btn = CCMenuItemSpriteExtra::create(spr, this, sel);
+            btn->setPosition({x, 30.f});
+            m_buttonMenu->addChild(btn);
+        };
+        makeTool("Paste", "GJ_button_04.png", cx - 168.f, menu_selector(GDCodeEditorPopup::onPaste));
+        makeTool("Copy", "GJ_button_04.png", cx - 100.f, menu_selector(GDCodeEditorPopup::onCopy));
+        makeTool("Template", "GJ_button_05.png", cx - 22.f, menu_selector(GDCodeEditorPopup::onTemplate));
+        makeTool("Clear", "GJ_button_06.png", cx + 58.f, menu_selector(GDCodeEditorPopup::onClear));
+        makeTool("Save & Close", "GJ_button_01.png", cx + 148.f, menu_selector(GDCodeEditorPopup::onSaveClose));
+
+        refreshViewer(true);
+        return true;
+    }
+
+    std::string currentCode() const { return joinLines(m_lines); }
+
+    void setStatus(std::string const& text) {
+        if (m_statusLabel) m_statusLabel->setString(text.c_str());
+    }
+
+    void persistBuffer() { persistEditorCode(currentCode()); }
+
+    void refreshViewer(bool scrollTop) {
+        if (!m_scroll || !m_lineMenu) return;
+
+        float keepScroll = m_scroll->getScrollFromTop();
+        m_lineMenu->removeAllChildren();
+        m_scroll->m_contentLayer->removeChildByTag(42);
+
+        float viewW = m_scroll->getContentSize().width;
+        float viewH = m_scroll->getContentSize().height;
+        float contentH = std::max(viewH, static_cast<float>(m_lines.size()) * kLineH + 4.f);
+        if (m_lines.empty()) contentH = viewH;
+        m_scroll->m_contentLayer->setContentSize({viewW, contentH});
+        m_lineMenu->setContentSize({viewW, contentH});
+
+        if (m_lines.empty()) {
+            auto hint = CCLabelBMFont::create(
+                "No code yet. Type a line below, tap Paste, or tap Template.",
+                "chatFont.fnt");
+            hint->setScale(.55f);
+            hint->setPosition({viewW / 2.f, viewH / 2.f});
+            hint->setTag(42);
+            hint->limitLabelWidth(viewW - 16.f, .55f, .2f);
+            m_scroll->m_contentLayer->addChild(hint);
+        } else {
+            for (size_t i = 0; i < m_lines.size(); i++) {
+                bool selected = static_cast<int>(i) == m_selectedLine;
+                auto row = CCScale9Sprite::create("square02b_001.png");
+                row->setContentSize({viewW - 4.f, kLineH - 1.f});
+                row->setColor(selected ? ccColor3B{255, 210, 60} : ccColor3B{20, 24, 46});
+                row->setOpacity(selected ? 220 : 90);
+
+                std::string shown = m_lines[i].empty() ? " " : m_lines[i];
+                auto label = CCLabelBMFont::create(
+                    fmt::format("{}  {}", i + 1, shown).c_str(), "chatFont.fnt");
+                label->setAnchorPoint({0.f, .5f});
+                label->setPosition({6.f, (kLineH - 1.f) / 2.f});
+                label->setColor(selected ? ccColor3B{40, 28, 0} : ccColor3B{255, 255, 255});
+                label->limitLabelWidth(viewW - 18.f, .55f, .2f);
+                row->addChild(label);
+
+                auto item = CCMenuItemSpriteExtra::create(row, this, menu_selector(GDCodeEditorPopup::onSelectLine));
+                item->setTag(static_cast<int>(i));
+                item->setPosition({viewW / 2.f, contentH - (static_cast<float>(i) + .5f) * kLineH - 2.f});
+                m_lineMenu->addChild(item);
+            }
+        }
+
+        if (scrollTop) m_scroll->scrollToTop();
+        else m_scroll->scrollToFromTop(keepScroll);
+    }
+
+    void onSelectLine(CCObject* sender) {
+        int index = sender->getTag();
+        if (index < 0 || index >= static_cast<int>(m_lines.size())) return;
+        m_selectedLine = index;
+        if (m_input) m_input->setString(m_lines[index]);
+        setStatus(fmt::format("Selected line {}", index + 1));
+        refreshViewer(false);
+    }
+
+    void onAddLine(CCObject*) {
+        std::string text = m_input ? m_input->getString() : "";
+        if (m_selectedLine >= 0 && m_selectedLine < static_cast<int>(m_lines.size())) {
+            m_lines.insert(m_lines.begin() + m_selectedLine + 1, text);
+            m_selectedLine += 1;
+        } else {
+            m_lines.push_back(text);
+            m_selectedLine = static_cast<int>(m_lines.size()) - 1;
+        }
+        if (m_input) m_input->setString("");
+        persistBuffer();
+        setStatus(fmt::format("Added line {}", m_selectedLine + 1));
+        refreshViewer(false);
+    }
+
+    void onSetLine(CCObject*) {
+        std::string text = m_input ? m_input->getString() : "";
+        if (m_selectedLine >= 0 && m_selectedLine < static_cast<int>(m_lines.size())) {
+            m_lines[m_selectedLine] = text;
+            setStatus(fmt::format("Updated line {}", m_selectedLine + 1));
+        } else {
+            m_lines.push_back(text);
+            m_selectedLine = static_cast<int>(m_lines.size()) - 1;
+            setStatus(fmt::format("Added line {}", m_selectedLine + 1));
+        }
+        persistBuffer();
+        refreshViewer(false);
+    }
+
+    void onDeleteLine(CCObject*) {
+        if (m_lines.empty()) {
+            setStatus("Nothing to delete");
+            return;
+        }
+        int index = m_selectedLine;
+        if (index < 0 || index >= static_cast<int>(m_lines.size())) {
+            index = static_cast<int>(m_lines.size()) - 1;
+        }
+        m_lines.erase(m_lines.begin() + index);
+        if (m_lines.empty()) m_selectedLine = -1;
+        else if (index >= static_cast<int>(m_lines.size())) m_selectedLine = static_cast<int>(m_lines.size()) - 1;
+        else m_selectedLine = index;
+        if (m_input) {
+            if (m_selectedLine >= 0) m_input->setString(m_lines[m_selectedLine]);
+            else m_input->setString("");
+        }
+        persistBuffer();
+        setStatus(fmt::format("Deleted line {}", index + 1));
+        refreshViewer(false);
+    }
+
+    void onPaste(CCObject*) {
+        std::string clip = utils::clipboard::read();
+        if (clip.empty()) {
+            showAlert("Code Editor", "The clipboard is empty.");
+            return;
+        }
+        clip = stripUtf8Bom(normalizeNewlines(std::move(clip)));
+        m_lines = splitLines(clip);
+        m_selectedLine = -1;
+        if (m_input) m_input->setString("");
+        persistBuffer();
+        setStatus(fmt::format("Pasted {} lines", m_lines.size()));
+        refreshViewer(true);
+    }
+
+    void onCopy(CCObject*) {
+        std::string code = currentCode();
+        if (!utils::clipboard::write(code)) {
+            showAlert("Code Editor", "Could not copy the code to the clipboard.");
+            return;
+        }
+        setStatus("Copied to clipboard");
+        showAlert("Code Editor", "Copied the GDC+ code to the clipboard.");
+    }
+
+    void onTemplate(CCObject*) {
+        m_lines = splitLines(kStarterTemplate);
+        m_selectedLine = -1;
+        if (m_input) m_input->setString("");
+        persistBuffer();
+        setStatus("Loaded starter template");
+        refreshViewer(true);
+    }
+
+    void onClear(CCObject*) {
+        m_lines.clear();
+        m_selectedLine = -1;
+        if (m_input) m_input->setString("");
+        persistBuffer();
+        setStatus("Cleared all lines");
+        refreshViewer(true);
+    }
+
+    void commitAndNotify() {
+        std::string code = currentCode();
+        persistEditorCode(code);
+        if (m_onSave) {
+            m_onSave(code);
+            m_onSave = nullptr;
+        }
+    }
+
+    void onSaveClose(CCObject*) {
+        commitAndNotify();
+        this->onClose(nullptr);
+    }
+
+    void onClose(CCObject* sender) override {
+        commitAndNotify();
+        Popup::onClose(sender);
+    }
+
+public:
+    static GDCodeEditorPopup* create(std::string code, std::function<void(std::string)> onSave) {
+        auto ret = new GDCodeEditorPopup();
+        ret->m_lines = splitLines(normalizeNewlines(stripUtf8Bom(std::move(code))));
+        ret->m_onSave = std::move(onSave);
+        if (ret->init(460.f, 285.f) && ret->setup()) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+};
 
 // ---------------------------------------------------------------------------
 // GD Code+ popup
@@ -74,6 +453,8 @@ protected:
     GJGameLevel* m_preselect = nullptr;
     bool m_replace = true;
 
+    std::string m_code;
+    std::string m_sourceLabel;
     std::optional<std::filesystem::path> m_file;
     // Keeps the file picker task alive; cancelled automatically when the popup closes.
     async::TaskHolder<file::PickResult> m_pickTask;
@@ -95,18 +476,30 @@ protected:
         m_buttonMenu->setContentSize(m_size);
         float cx = m_size.width / 2.f;
 
-        // --- 1. Pick .GDC file ---------------------------------------------
+        // --- 1. Pick .GDC file / Code Editor --------------------------------
         auto pickSpr = ButtonSprite::create("Pick .GDC File", "goldFont.fnt", "GJ_button_01.png", .8f);
-        pickSpr->setScale(.7f);
+        pickSpr->setScale(.58f);
         auto pickBtn = CCMenuItemSpriteExtra::create(pickSpr, this, menu_selector(GDCodePlusPopup::onPickFile));
-        pickBtn->setPosition({cx - 110.f, 196.f});
+        pickBtn->setPosition({cx - 148.f, 196.f});
         m_buttonMenu->addChild(pickBtn);
+
+        auto editorSpr = ButtonSprite::create("Code Editor", "goldFont.fnt", "GJ_button_05.png", .8f);
+        editorSpr->setScale(.58f);
+        auto editorBtn = CCMenuItemSpriteExtra::create(editorSpr, this, menu_selector(GDCodePlusPopup::onOpenEditor));
+        editorBtn->setPosition({cx - 48.f, 196.f});
+        m_buttonMenu->addChild(editorBtn);
 
         m_fileLabel = CCLabelBMFont::create("No file selected", "bigFont.fnt");
         m_fileLabel->setAnchorPoint({0.f, .5f});
-        m_fileLabel->setPosition({cx - 40.f, 196.f});
-        m_fileLabel->limitLabelWidth(170.f, .45f, .1f);
+        m_fileLabel->setPosition({cx + 8.f, 196.f});
+        m_fileLabel->limitLabelWidth(150.f, .42f, .1f);
         m_mainLayer->addChild(m_fileLabel);
+
+        m_code = Mod::get()->getSavedValue<std::string>(kEditorCodeKey, "");
+        if (!isBlank(m_code)) {
+            m_sourceLabel = editorStatusLabel(m_code);
+            refreshFileLabel();
+        }
 
         // --- 2. Choose a level ---------------------------------------------
         auto levelTitle = CCLabelBMFont::create("Level:", "goldFont.fnt");
@@ -182,6 +575,25 @@ protected:
         return true;
     }
 
+    void refreshFileLabel() {
+        if (!m_fileLabel) return;
+        if (m_sourceLabel.empty()) m_fileLabel->setString("No file selected");
+        else m_fileLabel->setString(m_sourceLabel.c_str());
+        m_fileLabel->limitLabelWidth(150.f, .42f, .1f);
+    }
+
+    void applyEditorCode(std::string code) {
+        m_code = std::move(code);
+        persistEditorCode(m_code);
+        if (isBlank(m_code)) {
+            m_sourceLabel.clear();
+            m_file.reset();
+        } else {
+            m_sourceLabel = editorStatusLabel(m_code);
+        }
+        refreshFileLabel();
+    }
+
     void refreshLevels() {
         auto levels = localLevels();
         if (m_index >= static_cast<int>(levels.size())) m_index = static_cast<int>(levels.size()) - 1;
@@ -223,6 +635,15 @@ protected:
         refreshMode();
     }
 
+    void onOpenEditor(CCObject*) {
+        Ref<GDCodePlusPopup> self = this;
+        if (auto editor = GDCodeEditorPopup::create(m_code, [self](std::string code) {
+                self->applyEditorCode(std::move(code));
+            })) {
+            editor->show();
+        }
+    }
+
     void onPickFile(CCObject*) {
         file::FilePickOptions options;
         options.filters.push_back(file::FilePickOptions::Filter{
@@ -241,30 +662,30 @@ protected:
         }
         auto picked = std::move(result).unwrap();
         if (!picked) return;  // cancelled
-        m_file = std::filesystem::path(picked->string());
-        auto name = m_file->filename().string();
-        m_fileLabel->setString(name.c_str());
-        m_fileLabel->limitLabelWidth(170.f, .45f, .1f);
-    }
 
-    void onConvert(CCObject*) {
-        if (!m_file) {
-            showAlert("GD Code+", "Pick a <cy>.GDC</c> file first.");
-            return;
-        }
-        auto read = file::readString(m_file->string());
+        auto path = picked->string();
+        auto read = file::readString(path);
         if (read.isErr()) {
             showAlert("GD Code+", "Could not read the file:\n" + std::string(read.unwrapErr()));
             return;
         }
-        std::string source = read.unwrap();
-        // strip a UTF-8 byte order mark if present
-        if (source.size() >= 3 && static_cast<unsigned char>(source[0]) == 0xEF &&
-            static_cast<unsigned char>(source[1]) == 0xBB && static_cast<unsigned char>(source[2]) == 0xBF) {
-            source.erase(0, 3);
+
+        m_file = std::filesystem::path(path);
+        m_code = stripUtf8Bom(normalizeNewlines(read.unwrap()));
+        persistEditorCode(m_code);
+        auto name = m_file->filename().string();
+        int n = countLines(m_code);
+        m_sourceLabel = fmt::format("{} ({} line{})", name, n, n == 1 ? "" : "s");
+        refreshFileLabel();
+    }
+
+    void onConvert(CCObject*) {
+        if (isBlank(m_code)) {
+            showAlert("GD Code+", "Pick a <cy>.GDC</c> file or write code in the <cg>Code Editor</c> first.");
+            return;
         }
 
-        auto compiled = gdc::compile(source);
+        auto compiled = gdc::compile(m_code);
         if (!compiled.ok) {
             showAlert("GDC+ Error", fmt::format(
                 "<cr>{}</c>\n\nLine <cy>{}</c>, column <cy>{}</c>",
@@ -327,11 +748,12 @@ protected:
 #endif
 
         std::string target = levelNameOf(level);
+        std::string sourceName = m_sourceLabel.empty() ? "GDC+ code" : m_sourceLabel;
         showAlert("GD Code+", fmt::format(
             "Converted <cy>{}</c> into <cg>{}</c>{}.\n\n"
             "<cg>{}</c> blocks and <cg>{}</c> triggers {} ({} groups).\n"
             "The level now has <cy>{}</c> objects.",
-            m_file->filename().string(), target, created ? " (new level)" : "",
+            sourceName, target, created ? " (new level)" : "",
             compiled.objectCount, compiled.triggerCount,
             replace ? "written" : "added", compiled.groupCount,
             static_cast<int>(level->m_objectCount)));

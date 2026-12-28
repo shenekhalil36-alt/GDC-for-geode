@@ -7,7 +7,7 @@ Get **`shene.gd-code-plus.geode`** (v1.0.0) and install it in Geode:
 - [Download from this repository](https://github.com/shenekhalil36-alt/GDC-for-geode/raw/main/shene.gd-code-plus.geode)
 - [Download from the v1.0.0 release](https://github.com/shenekhalil36-alt/GDC-for-geode/releases/download/v1.0.0/shene.gd-code-plus.geode)
 
-**GD Code+** is Shene Khalil's Geode mod for Geometry Dash. It adds a **GD Code+** button to your created levels. From there you pick a `.GDC` file written in **GDC+** (Shene's coding language for GD levels and triggers), choose a level, and the mod converts the code into real Geometry Dash blocks and triggers.
+**GD Code+** is Shene Khalil's Geode mod for Geometry Dash. It adds a **GD Code+** button to your created levels. From there you can pick a `.GDC` file or write GDC+ in the built-in **Code Editor** (Shene's coding language for GD levels and triggers), choose a level, and the mod converts the code into real Geometry Dash blocks and triggers.
 
 - Mod ID: `shene.gd-code-plus`
 - Version: v1.0.0
@@ -47,18 +47,20 @@ If the mod doesn't load, check Geode's installed mods list for an error message.
 1. Open **Create → My Levels**, or open one of your levels so you are on its **Edit** screen.
 2. Tap the **GD Code+** button in the top-right corner.
 3. In the GD Code+ popup:
-   1. **Pick .GDC File**: opens the system file picker, filtered to `.gdc` / `.GDC` files.
-   2. **Choose a level**: use the ◀ ▶ arrows to step through your local created levels. The list also includes **+ New Level**, which creates a fresh level. If you opened the popup from a level's Edit screen, that level is already selected.
-   3. **Mode**: tap the mode button to switch between
+   1. **Pick .GDC File**: opens the system file picker, filtered to `.gdc` / `.GDC` files. The file is loaded into the editor buffer right away, so you can convert immediately or open the Code Editor to tweak it.
+   2. **Code Editor**: opens the built-in GDC+ editor. You can type lines, tap a numbered line to edit it, **Paste** a full program from the clipboard, **Copy**, load a **Template**, **Clear**, then **Save & Close**. No external `.GDC` file is required.
+   3. **Choose a level**: use the ◀ ▶ arrows to step through your local created levels. The list also includes **+ New Level**, which creates a fresh level. If you opened the popup from a level's Edit screen, that level is already selected.
+   4. **Mode**: tap the mode button to switch between
       - **Replace Level**: the level becomes the compiled GDC+ level, including the GDC+ header (background/ground colours, speed, song).
       - **Append to Level**: the level keeps its current header and objects, and the compiled GDC+ blocks and triggers are added after them.
-   4. **Convert & Export**: the mod reads the file, compiles it with the built-in GDC+ compiler, writes the result into the level, and updates the level's object count.
+   5. **Convert & Export**: the mod compiles the current GDC+ code (from a picked file or the Code Editor) with the built-in GDC+ compiler, writes the result into the level, and updates the level's object count.
 4. A popup tells you how many blocks and triggers were written or added. If the code has a mistake, it shows the exact GDC+ error with its line and column, and the level is not changed.
 
 Notes:
 - A new level always receives the full compiled GDC+ level, including its header.
 - GDC+ group names are numbered from 1. In **Append** mode those group IDs can overlap groups already used in the level. Use **Replace**, or give the existing objects different group IDs, if that matters.
-- Save your `.GDC` files somewhere the file picker can reach, such as Downloads.
+- Save your `.GDC` files somewhere the file picker can reach, such as Downloads. You can also skip files entirely and write or paste GDC+ in the **Code Editor**.
+- Code from the editor is remembered the next time you open GD Code+.
 - Android (64-bit & 32-bit) is supported.
 
 ## Ready-made Android build
@@ -100,7 +102,7 @@ The tests compile the four examples from the GDC+ project (`/workspace/gdc-plus/
 
 - `mod.json`, `CMakeLists.txt`: Geode mod metadata and build setup
 - `src/gdc_compiler.hpp`, `src/gdc_compiler.cpp`: the GDC+ compiler
-- `src/main.cpp`: the buttons, the GD Code+ popup, and writing the compiled level
+- `src/main.cpp`: the buttons, the GD Code+ popup, the built-in Code Editor, and writing the compiled level
 - `tests/`: compiler tests
 - `.github/workflows/build.yml`: GitHub Actions build
 - `shene.gd-code-plus.geode`: prebuilt Android package
