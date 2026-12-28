@@ -192,9 +192,12 @@ int main() {
         check(!c.ok && c.errorCol == 9, "unexpected character column");
         auto e = gdc::compile("");
         check(e.ok && e.totalCount() == 0 && e.objectsString.empty(), "empty program compiles to an empty level");
-        auto tooMany = compileNoThrow("for i in 0..40001 { block(0, 0); }", ">40000 objects");
-        check(!tooMany.ok && tooMany.errorMessage.find("too many objects") != std::string::npos,
-              ">40,000 objects is a compile error, not a throw: " + tooMany.formattedError());
+        auto many = compileNoThrow("for i in 0..50000 { block(0, 0); }", "50000 objects");
+        check(many.ok && many.objectCount == 50000 && many.totalCount() == 50000,
+              "a for-loop emitting 50,000 objects compiles with 0 errors: " + many.formattedError());
+        int manyEntries = 0;
+        for (char c : many.objectsString) if (c == ';') manyEntries++;
+        check(many.ok && manyEntries == 50000, "50,000-object compile returns all 50,000 objects");
         auto syntax = compileNoThrow("block(0, 0)\nspike(1, 0);", "syntax error no-throw");
         check(!syntax.ok, "syntax error returns cleanly without throwing: " + syntax.formattedError());
     }
