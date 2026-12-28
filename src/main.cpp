@@ -1,6 +1,6 @@
 // GD Code+ - a Geode mod for Geometry Dash 2.2091 (Geode 6.2.0) by Shene Khalil.
 //
-// Adds a "GD Code+" button to the My Levels browser and to the Edit Level screen.
+// Adds a circular "+" button to the My Levels browser.
 // The button opens a popup where you can pick a .GDC file or write GDC+ code in
 // the built-in Code Editor, choose one of your local levels (or a new one),
 // choose Replace / Append, and press "Convert & Export".
@@ -9,7 +9,7 @@
 
 #include <Geode/Geode.hpp>
 #include <Geode/modify/LevelBrowserLayer.hpp>
-#include <Geode/modify/EditLevelLayer.hpp>
+#include <Geode/ui/BasedButtonSprite.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
 #include <Geode/ui/ScrollLayer.hpp>
@@ -692,9 +692,7 @@ class GDCodePlusPopup : public geode::Popup {
 protected:
     // -1 means "New Level"
     int m_index = -1;
-    GJGameLevel* m_preselect = nullptr;
     bool m_replace = true;
-    bool m_userChoseNew = false;
 
     std::string m_code;
     std::string m_sourceLabel;
@@ -803,15 +801,8 @@ protected:
         convertBtn->setPosition({cx, 40.f});
         m_buttonMenu->addChild(convertBtn);
 
-        // Pre-select the level we were opened from, if any.
         auto levels = localLevels();
-        if (m_preselect) {
-            bool found = false;
-            for (size_t i = 0; i < levels.size(); i++) {
-                if (levels[i] == m_preselect) { m_index = static_cast<int>(i); found = true; break; }
-            }
-            if (!found) m_index = -1;
-        } else if (!levels.empty()) {
+        if (!levels.empty()) {
             m_index = 0;
         }
 
@@ -873,7 +864,7 @@ protected:
 
     void onPrevLevel(CCObject*) { step(-1); }
     void onNextLevel(CCObject*) { step(1); }
-    void onNewLevel(CCObject*) { m_index = -1; m_userChoseNew = true; refreshLevels(); }
+    void onNewLevel(CCObject*) { m_index = -1; refreshLevels(); }
 
     void onToggleMode(CCObject*) {
         m_replace = !m_replace;
@@ -938,23 +929,16 @@ protected:
             return;
         }
 
-        // Resolve the target level. If this popup was opened from an Edit Level
-        // screen and that pointer is missing from the local list, still write
-        // into the opened level instead of silently creating a different one.
+        // Resolve the target level.
         GJGameLevel* level = nullptr;
         bool created = false;
         if (m_index < 0) {
-            if (m_preselect && !m_userChoseNew) {
-                level = m_preselect;
-            } else {
-                level = GameLevelManager::sharedState()->createNewLevel();
-                created = true;
-                if (level && !compiled.levelName.empty()) level->m_levelName = compiled.levelName;
-            }
+            level = GameLevelManager::sharedState()->createNewLevel();
+            created = true;
+            if (level && !compiled.levelName.empty()) level->m_levelName = compiled.levelName;
         } else {
             auto levels = localLevels();
             if (m_index < static_cast<int>(levels.size())) level = levels[m_index];
-            if (!level && m_preselect) level = m_preselect;
         }
         if (!level) {
             showAlert("GD Code+", "That level could not be found. Please choose another level.");
@@ -1037,9 +1021,8 @@ protected:
     }
 
 public:
-    static GDCodePlusPopup* create(GJGameLevel* preselect) {
+    static GDCodePlusPopup* create() {
         auto ret = new GDCodePlusPopup();
-        ret->m_preselect = preselect;
         if (ret->init(420.f, 260.f) && ret->setup()) {
             ret->autorelease();
             return ret;
@@ -1055,9 +1038,19 @@ public:
 
 namespace {
 
-CCMenuItemSpriteExtra* makeGDCodeButton(CCObject* target, SEL_MenuHandler selector, float scale) {
-    auto spr = ButtonSprite::create("GD Code+", "goldFont.fnt", "GJ_button_05.png", .8f);
-    spr->setScale(scale);
+CCMenuItemSpriteExtra* makeGDCodeButton(CCObject* target, SEL_MenuHandler selector) {
+    // Geode 6.2.0 CircleButtonSprite::create takes a CCNode* for the top icon.
+    CCNode* spr = nullptr;
+    if (auto plusLabel = CCLabelBMFont::create("+", "bigFont.fnt")) {
+        if (auto circle = CircleButtonSprite::create(plusLabel, CircleBaseColor::Green, CircleBaseSize::Medium)) {
+            circle->setTopRelativeScale(1.15f);
+            spr = circle;
+        }
+    }
+    if (!spr) {
+        spr = CCSprite::createWithSpriteFrameName("GJ_plusBtn_001.png");
+    }
+    if (!spr) return nullptr;
     auto btn = CCMenuItemSpriteExtra::create(spr, target, selector);
     btn->setID("gd-code-plus-button"_spr);
     return btn;
@@ -1072,42 +1065,21 @@ class $modify(GDCodePlusBrowserLayer, LevelBrowserLayer) {
 
         bool myLevels = object && object->m_searchType == SearchType::MyLevels;
         if (myLevels && !this->getChildByID("gd-code-plus-menu"_spr)) {
-            auto menu = CCMenu::create();
-            menu->setID("gd-code-plus-menu"_spr);
-            auto btn = makeGDCodeButton(this, menu_selector(GDCodePlusBrowserLayer::onGDCodePlus), .7f);
-            menu->addChild(btn);
-            // top-right corner
-            auto winSize = CCDirector::sharedDirector()->getWinSize();
-            menu->setPosition({winSize.width - 52.f, winSize.height - 24.f});
-            this->addChild(menu, 10);
+            if (auto btn = makeGDCodeButton(this, menu_selector(GDCodePlusBrowserLayer::onGDCodePlus))) {
+                auto menu = CCMenu::create();
+                menu->setID("gd-code-plus-menu"_spr);
+                menu->addChild(btn);
+                // Top-right corner. Medium circle buttons are ~40pt, so this inset
+                // keeps the + clear of My Levels page / new-level controls.
+                auto winSize = CCDirector::sharedDirector()->getWinSize();
+                menu->setPosition({winSize.width - 28.f, winSize.height - 28.f});
+                this->addChild(menu, 10);
+            }
         }
         return true;
     }
 
     void onGDCodePlus(CCObject*) {
-        if (auto popup = GDCodePlusPopup::create(nullptr)) popup->show();
-    }
-};
-
-// Edit Level screen (the page of one created level)
-class $modify(GDCodePlusEditLevelLayer, EditLevelLayer) {
-    bool init(GJGameLevel* level) {
-        if (!EditLevelLayer::init(level)) return false;
-
-        if (!this->getChildByID("gd-code-plus-menu"_spr)) {
-            auto menu = CCMenu::create();
-            menu->setID("gd-code-plus-menu"_spr);
-            auto btn = makeGDCodeButton(this, menu_selector(GDCodePlusEditLevelLayer::onGDCodePlus), .7f);
-            menu->addChild(btn);
-            // top-right corner
-            auto winSize = CCDirector::sharedDirector()->getWinSize();
-            menu->setPosition({winSize.width - 52.f, winSize.height - 24.f});
-            this->addChild(menu, 10);
-        }
-        return true;
-    }
-
-    void onGDCodePlus(CCObject*) {
-        if (auto popup = GDCodePlusPopup::create(m_level)) popup->show();
+        if (auto popup = GDCodePlusPopup::create()) popup->show();
     }
 };
