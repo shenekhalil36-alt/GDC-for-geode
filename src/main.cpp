@@ -91,7 +91,7 @@ std::string lastRunLogPath() {
     return "last-run.log";
 }
 
-void lastRunWrite(std::string const& line, bool truncate) {
+void lastRunWrite(std::string const& line, bool truncate, bool sync = true) {
     std::lock_guard<std::mutex> lock(g_lastRunMutex);
     try {
         auto path = lastRunLogPath();
@@ -100,8 +100,10 @@ void lastRunWrite(std::string const& line, bool truncate) {
         std::fputs(line.c_str(), fp);
         std::fputc('\n', fp);
         std::fflush(fp);
-        int fd = fileno(fp);
-        if (fd >= 0) ::fsync(fd);
+        if (sync) {
+            int fd = fileno(fp);
+            if (fd >= 0) ::fsync(fd);
+        }
         std::fclose(fp);
     } catch (...) {
     }
@@ -111,8 +113,8 @@ void lastRunReset() {
     lastRunWrite("tap", true);
 }
 
-void lastRunLog(std::string const& step) {
-    lastRunWrite(step, false);
+void lastRunLog(std::string const& step, bool sync = true) {
+    lastRunWrite(step, false, sync);
     logPhase(step.c_str());
 }
 
@@ -967,7 +969,7 @@ protected:
 
     // Builds the popup contents (Geode v6 Popup has no setup() hook, so create() calls this after init).
     bool setup() {
-        this->setTitle("GD Code+ v1.3.1");
+        this->setTitle("GD Code+ v1.4.0");
         if (!m_buttonMenu || !m_mainLayer) return false;
 
         // m_buttonMenu covers the whole popup; anchor it bottom-left so positions
@@ -1598,7 +1600,9 @@ bool placeObjectBatches(LevelEditorLayer* editor, std::string const& objects) {
         bool last = i + 1 >= objects.size();
         if (count >= kPlaceBatchObjects || last) {
             batchIndex++;
-            lastRunLog(fmt::format("batch {}/{}", batchIndex, totalBatches > 0 ? totalBatches : batchIndex));
+            // 100k objects is 400 batches. Skip fsync on per-batch lines so
+            // Place in Level does not stall the editor on storage flushes.
+            lastRunLog(fmt::format("batch {}/{}", batchIndex, totalBatches > 0 ? totalBatches : batchIndex), false);
             if (!placeChunk(batchStart, i + 1)) return false;
             batchStart = i + 1;
             count = 0;
@@ -1606,7 +1610,7 @@ bool placeObjectBatches(LevelEditorLayer* editor, std::string const& objects) {
     }
     if (batchStart < objects.size()) {
         batchIndex++;
-        lastRunLog(fmt::format("batch {}/{}", batchIndex, totalBatches > 0 ? totalBatches : batchIndex));
+        lastRunLog(fmt::format("batch {}/{}", batchIndex, totalBatches > 0 ? totalBatches : batchIndex), false);
         if (!placeChunk(batchStart, objects.size())) return false;
     }
     return true;

@@ -2,15 +2,15 @@
 
 ## Download
 
-Get **`shene.gd-code-plus.geode`** (v1.3.1) and install it in Geode:
+Get **`shene.gd-code-plus.geode`** (v1.4.0) and install it in Geode:
 
 - [Download from this repository](https://github.com/shenekhalil36-alt/GDC-for-geode/raw/main/shene.gd-code-plus.geode)
-- [Download from the v1.3.1 release](https://github.com/shenekhalil36-alt/GDC-for-geode/releases/download/v1.3.1/shene.gd-code-plus.geode)
+- [Download from the v1.4.0 release](https://github.com/shenekhalil36-alt/GDC-for-geode/releases/download/v1.4.0/shene.gd-code-plus.geode)
 
 **GD Code+** is Shene Khalil's Geode mod for Geometry Dash. It adds a circular **+** button to the **My Levels** screen. From there you can pick a `.GDC` file or write GDC+ in the built-in **Code Editor** (Shene's coding language for GD levels and triggers), choose a level, and the mod opens Geometry Dash's editor and places the compiled blocks and triggers there.
 
 - Mod ID: `shene.gd-code-plus`
-- Version: v1.3.1
+- Version: v1.4.0
 - Developer: Shene Khalil
 - Geode: 6.2.0
 - Geometry Dash: 2.2091 (Android 64-bit & 32-bit)
@@ -67,7 +67,7 @@ Notes:
 
 ## Ready-made Android build
 
-- `shene.gd-code-plus.geode`: built with Geode SDK 6.2.0 for GD 2.2091, with both Android ABIs inside. Download it from the [repository file](https://github.com/shenekhalil36-alt/GDC-for-geode/raw/main/shene.gd-code-plus.geode) or the [v1.3.1 release](https://github.com/shenekhalil36-alt/GDC-for-geode/releases/download/v1.3.1/shene.gd-code-plus.geode).
+- `shene.gd-code-plus.geode`: built with Geode SDK 6.2.0 for GD 2.2091, with both Android ABIs inside. Download it from the [repository file](https://github.com/shenekhalil36-alt/GDC-for-geode/raw/main/shene.gd-code-plus.geode) or the [v1.4.0 release](https://github.com/shenekhalil36-alt/GDC-for-geode/releases/download/v1.4.0/shene.gd-code-plus.geode).
 
 ## Building the .geode files yourself
 
@@ -98,7 +98,7 @@ g++ -std=c++20 -Isrc tests/test_compiler.cpp src/gdc_compiler.cpp src/level_pack
 
 The tests compile the four examples from the GDC+ project (`/workspace/gdc-plus/examples`) and check that the level strings are byte-for-byte identical to the reference Python compiler `gdcplus.py`. They also cover coordinates, variables and math, loops, if/else, functions, nested groups, the original triggers, spawn chaining, header settings, GD 2.2 objects/triggers, named items, `examples/chess.GDC` compile + gzip/Base64 pack round-trip, and malformed / huge / deeply nested inputs that must not crash. Set `-DGDC_PLUS_DIR=/path/to/gdc-plus` if that project is somewhere else.
 
-`tests/test_android_exceptions.cpp` checks that syntax errors, unknown names, `return` inside `fn`, the 40,000 object limit, and `examples/chess.GDC` compile without throwing. That matters on Android, where Geode 6.2.0's `can_catch` hook crashes on non-polymorphic C++ exceptions.
+`tests/test_android_exceptions.cpp` checks that syntax errors, unknown names, `return` inside `fn`, a 50,000-object loop, and `examples/chess.GDC` compile without throwing. That matters on Android, where Geode 6.2.0's `can_catch` hook crashes on non-polymorphic C++ exceptions.
 
 `tests/parity_fuzz.py` is a differential fuzzer. It feeds thousands of random GDC+ programs to both compilers and compares the output and the error messages.
 

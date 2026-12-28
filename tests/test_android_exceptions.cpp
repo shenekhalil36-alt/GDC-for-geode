@@ -121,9 +121,9 @@ int main() {
               "return inside a group still unwinds group state without throwing");
     }
     {
-        auto r = compileNoThrow("for i in 0..40001 { block(0, 0); }", "40001 objects");
-        check(!r.ok && r.errorMessage.find("too many objects") != std::string::npos,
-              ">40,000 objects returns a compile error without throwing: " + r.formattedError());
+        auto r = compileNoThrow("for i in 0..50000 { block(0, 0); }", "50000 objects");
+        check(r.ok && r.objectCount == 50000 && r.totalCount() == 50000,
+              "50,000 objects compile without throwing: " + r.formattedError());
     }
     {
         std::string chess;

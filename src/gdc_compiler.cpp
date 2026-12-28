@@ -1172,10 +1172,12 @@ public:
     }
 
 private:
-    static constexpr long MAX_STEPS = 20000000;
+    // Generous step budget so 100k–250k object for-loops (and chess engines
+    // that place that many blocks) compile, while still stopping infinite loops.
+    // long long keeps the counter safe on Android 32-bit, where long is 32-bit.
+    static constexpr long long MAX_STEPS = 50000000;
     static constexpr int MAX_DEPTH = 64;
     static constexpr int MAX_EVAL_DEPTH = 64;
-    static constexpr size_t MAX_OBJECTS = 40000;
 
     Program program_;
     std::vector<Placed> objs_;
@@ -1187,7 +1189,7 @@ private:
     int groupContext_ = 0;
     int itemContext_ = 0;
     int groupDepth_ = 0;
-    long steps_ = 0;
+    long long steps_ = 0;
     int depth_ = 0;
     int evalDepth_ = 0;
     int execDepth_ = 0;
@@ -1850,10 +1852,6 @@ private:
             }
             props.push_back({31, gdBase64(lb.v.str)});
         }
-        if (objs_.size() >= MAX_OBJECTS) {
-            fail("too many objects for a Geometry Dash level", call.line, call.col);
-            return;
-        }
         Placed p;
         p.id = oid; p.x = gx * GRID + 15; p.y = gy * GRID + 15; p.props = props; p.groups = groups;
         objs_.push_back(p);
@@ -2198,10 +2196,6 @@ private:
         if (bound.count("multi")) multi = asBool(bound["multi"].v, bound["multi"].line, bound["multi"].col, "multi");
         if (failed()) return;
         if (multi) props.push_back({87, "1"});
-        if (objs_.size() >= MAX_OBJECTS) {
-            fail("too many objects for a Geometry Dash level", call.line, call.col);
-            return;
-        }
         p.id = def.id; p.x = at * GRID + 15; p.y = gy * GRID + 15; p.props = props; p.groups = groups;
         objs_.push_back(p);
     }
