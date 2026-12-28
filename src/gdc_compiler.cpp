@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <map>
 #include <memory>
 #include <optional>
@@ -337,6 +338,20 @@ public:
 private:
     std::vector<Token> toks_;
     size_t p_ = 0;
+    int depth_ = 0;
+    static constexpr int kMaxParseDepth = 64;
+
+    struct DepthGuard {
+        Parser& parser;
+        int line;
+        int col;
+        DepthGuard(Parser& p, int line, int col) : parser(p), line(line), col(col) {
+            if (++parser.depth_ > kMaxParseDepth) {
+                fail("nesting is too deep", line, col);
+            }
+        }
+        ~DepthGuard() { --parser.depth_; }
+    };
 
     const Token& peek(size_t k = 0) const { return toks_[std::min(p_ + k, toks_.size() - 1)]; }
     const Token& next() {
@@ -408,6 +423,7 @@ private:
     std::vector<StmtP> block() {
         const Token& open = peek();
         int ol = open.line, oc = open.col;
+        DepthGuard guard(*this, ol, oc);
         expectOp("{", "'{'");
         std::vector<StmtP> body;
         while (!isOp("}")) {
@@ -419,6 +435,7 @@ private:
     }
 
     StmtP statement() {
+        DepthGuard guard(*this, peek().line, peek().col);
         Token t = peek();
         if (t.kind == TK::Keyword) {
             if (t.text == "let") return letStmt();
@@ -581,7 +598,10 @@ private:
         return c;
     }
 
-    ExprP expression() { return orExpr(); }
+    ExprP expression() {
+        DepthGuard guard(*this, peek().line, peek().col);
+        return orExpr();
+    }
 
     ExprP orExpr() {
         ExprP left = andExpr();
@@ -634,6 +654,7 @@ private:
         return left;
     }
     ExprP unary() {
+        DepthGuard guard(*this, peek().line, peek().col);
         if (isOp("-") || isOp("!")) {
             Token t = next();
             auto u = mkExpr(EK::Unary, t.line, t.col);
@@ -731,10 +752,31 @@ std::string lower(std::string s) {
     return s;
 }
 
+bool isHexDigit(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+// Accepts #RGB / #RRGGBB (optional '#'). Never throws; invalid input becomes white.
+std::string normalizeHexColor(std::string hex) {
+    if (!hex.empty() && hex[0] == '#') hex.erase(hex.begin());
+    for (char& c : hex) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    if (hex.size() == 3 && isHexDigit(hex[0]) && isHexDigit(hex[1]) && isHexDigit(hex[2])) {
+        std::string expanded;
+        for (char h : hex) { expanded += h; expanded += h; }
+        hex = std::move(expanded);
+    }
+    if (hex.size() != 6) return "#FFFFFF";
+    for (char c : hex) if (!isHexDigit(c)) return "#FFFFFF";
+    return "#" + hex;
+}
+
 void rgbOf(const std::string& hex, int& r, int& g, int& b) {
-    std::string h = (!hex.empty() && hex[0] == '#') ? hex.substr(1) : hex;
-    auto part = [&](size_t i) { return static_cast<int>(std::strtol(h.substr(i, 2).c_str(), nullptr, 16)); };
-    r = part(0); g = part(2); b = part(4);
+    std::string h = normalizeHexColor(hex);
+    auto part = [&](size_t i) {
+        if (i + 2 > h.size()) return 255;
+        return static_cast<int>(std::strtol(h.substr(i, 2).c_str(), nullptr, 16));
+    };
+    r = part(1); g = part(3); b = part(5);
 }
 
 // ---------------------------------------------------------------- built-ins
@@ -947,7 +989,9 @@ public:
 
 private:
     static constexpr long MAX_STEPS = 20000000;
-    static constexpr int MAX_DEPTH = 200;
+    static constexpr int MAX_DEPTH = 64;
+    static constexpr int MAX_EVAL_DEPTH = 64;
+    static constexpr size_t MAX_OBJECTS = 40000;
 
     Program program_;
     std::vector<Placed> objs_;
@@ -961,6 +1005,8 @@ private:
     int groupDepth_ = 0;
     long steps_ = 0;
     int depth_ = 0;
+    int evalDepth_ = 0;
+    int execDepth_ = 0;
 
     std::string levelName_ = "GDC+ Level";
     int speed_ = 0;
@@ -989,43 +1035,49 @@ private:
         return id;
     }
 
-    void predeclareGroups(const std::vector<StmtP>& body) {
+    void predeclareGroups(const std::vector<StmtP>& body, int depth = 0) {
+        if (depth > 64) fail("groups are nested too deeply", 1, 1);
         for (auto& st : body) {
+            if (!st) continue;
             if (st->kind == SK::Group) {
                 groupId(st->name, st->line, st->col);
-                predeclareGroups(st->body);
+                predeclareGroups(st->body, depth + 1);
             } else if (st->kind == SK::For || st->kind == SK::Fn) {
-                predeclareGroups(st->body);
+                predeclareGroups(st->body, depth + 1);
             } else if (st->kind == SK::If) {
-                predeclareGroups(st->body);
-                predeclareGroups(st->orelse);
+                predeclareGroups(st->body, depth + 1);
+                predeclareGroups(st->orelse, depth + 1);
             }
         }
     }
 
-    void predeclareItems(const std::vector<StmtP>& body) {
+    void predeclareItems(const std::vector<StmtP>& body, int depth = 0) {
+        if (depth > 64) fail("items are nested too deeply", 1, 1);
         for (auto& st : body) {
+            if (!st) continue;
             if (st->kind == SK::Item) {
                 itemId(st->name, st->line, st->col);
             } else if (st->kind == SK::Group || st->kind == SK::For || st->kind == SK::Fn) {
-                predeclareItems(st->body);
+                predeclareItems(st->body, depth + 1);
             } else if (st->kind == SK::If) {
-                predeclareItems(st->body);
-                predeclareItems(st->orelse);
+                predeclareItems(st->body, depth + 1);
+                predeclareItems(st->orelse, depth + 1);
             }
         }
     }
 
-    void collectFunctions(const std::vector<StmtP>& body) {
+    void collectFunctions(const std::vector<StmtP>& body, int depth = 0) {
+        if (depth > 64) fail("functions are nested too deeply", 1, 1);
         for (auto& st : body) {
+            if (!st) continue;
             if (st->kind == SK::Fn) {
                 if (functions_.count(st->name)) fail("function " + pyRepr(st->name) + " is defined twice", st->line, st->col);
                 functions_[st->name] = st;
             } else if (st->kind == SK::Group || st->kind == SK::For) {
-                collectFunctions(st->body);
+                collectFunctions(st->body, depth + 1);
             } else if (st->kind == SK::If) {
-                collectFunctions(st->body);
-                collectFunctions(st->orelse);
+                collectFunctions(st->body, depth + 1);
+                collectFunctions(st->orelse, depth + 1);
             }
         }
     }
@@ -1071,13 +1123,20 @@ private:
     }
 
     std::string asColor(const Value& v, int line, int col, const std::string& what) {
-        if (v.type == VT::Color) return v.str;
-        if (v.type == VT::Str && !v.str.empty() && v.str[0] == '#') {
-            std::string s = v.str;
-            for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-            return s;
+        std::string raw;
+        if (v.type == VT::Color) raw = v.str;
+        else if (v.type == VT::Str && !v.str.empty() && v.str[0] == '#') raw = v.str;
+        else fail(what + " must be a color like #FF2E63, got " + show(v), line, col);
+        std::string normalized = normalizeHexColor(raw);
+        std::string check = raw;
+        if (!check.empty() && check[0] == '#') check.erase(check.begin());
+        if (check.size() != 3 && check.size() != 6) {
+            fail(what + " must be a color like #FF2E63, got " + show(v), line, col);
         }
-        fail(what + " must be a color like #FF2E63, got " + show(v), line, col);
+        for (char c : check) {
+            if (!isHexDigit(c)) fail(what + " must be a color like #FF2E63, got " + show(v), line, col);
+        }
+        return normalized;
     }
 
     bool asBool(const Value& v, int line, int col, const std::string& what) {
@@ -1120,6 +1179,13 @@ private:
     }
 
     void execStmt(const StmtP& st, std::shared_ptr<Scope> scope) {
+        if (!st) return;
+        if (execDepth_ >= MAX_EVAL_DEPTH) fail("statements are nested too deeply", st->line, st->col);
+        struct ExecGuard {
+            int& depth;
+            explicit ExecGuard(int& d) : depth(d) { ++depth; }
+            ~ExecGuard() { --depth; }
+        } guard(execDepth_);
         tick(st->line, st->col);
         switch (st->kind) {
             case SK::Let:
@@ -1185,6 +1251,13 @@ private:
     }
 
     Value eval(const ExprP& e, Scope& scope) {
+        if (!e) fail("internal: missing expression", 1, 1);
+        if (evalDepth_ >= MAX_EVAL_DEPTH) fail("expression is nested too deeply", e->line, e->col);
+        struct EvalGuard {
+            int& depth;
+            explicit EvalGuard(int& d) : depth(d) { ++depth; }
+            ~EvalGuard() { --depth; }
+        } guard(evalDepth_);
         switch (e->kind) {
             case EK::Num: return Value::number(e->num);
             case EK::Str: return Value::text(e->str);
@@ -1423,6 +1496,7 @@ private:
             if (lb.v.type != VT::Str) fail("text() label must be a string, got " + show(lb.v), lb.line, lb.col);
             props.push_back({31, gdBase64(lb.v.str)});
         }
+        if (objs_.size() >= MAX_OBJECTS) fail("too many objects for a Geometry Dash level", call.line, call.col);
         Placed p;
         p.id = oid; p.x = gx * GRID + 15; p.y = gy * GRID + 15; p.props = props; p.groups = groups;
         objs_.push_back(p);
@@ -1700,6 +1774,7 @@ private:
         bool multi = groupDepth_ > 0 || nm == "event";
         if (bound.count("multi")) multi = asBool(bound["multi"].v, bound["multi"].line, bound["multi"].col, "multi");
         if (multi) props.push_back({87, "1"});
+        if (objs_.size() >= MAX_OBJECTS) fail("too many objects for a Geometry Dash level", call.line, call.col);
         p.id = def.id; p.x = at * GRID + 15; p.y = gy * GRID + 15; p.props = props; p.groups = groups;
         objs_.push_back(p);
     }
@@ -1766,8 +1841,10 @@ private:
         r.levelName = levelName_;
         r.headerString = header();
         int trig = 0;
+        r.objectsString.reserve(objs_.size() * 48);
         for (auto& o : objs_) {
-            r.objectsString += o.toString() + ";";
+            r.objectsString += o.toString();
+            r.objectsString.push_back(';');
             if (o.trigger) trig++;
         }
         r.fullLevelString = r.headerString + ";" + r.objectsString;
@@ -1787,6 +1864,14 @@ std::string CompileResult::formattedError() const {
 
 CompileResult compile(const std::string& source) {
     try {
+        if (source.size() > 8u * 1024u * 1024u) {
+            CompileResult r;
+            r.ok = false;
+            r.errorMessage = "the GDC+ source is too large to compile";
+            r.errorLine = 1;
+            r.errorCol = 1;
+            return r;
+        }
         Program prog = Parser(tokenize(source)).parse();
         return Compiler(std::move(prog)).compile();
     } catch (const GDCError& e) {
@@ -1795,6 +1880,20 @@ CompileResult compile(const std::string& source) {
         r.errorMessage = e.message;
         r.errorLine = e.line;
         r.errorCol = e.col;
+        return r;
+    } catch (const std::exception& e) {
+        CompileResult r;
+        r.ok = false;
+        r.errorMessage = std::string("internal compiler error: ") + e.what();
+        r.errorLine = 1;
+        r.errorCol = 1;
+        return r;
+    } catch (...) {
+        CompileResult r;
+        r.ok = false;
+        r.errorMessage = "internal compiler error";
+        r.errorLine = 1;
+        r.errorCol = 1;
         return r;
     }
 }

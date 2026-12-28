@@ -1,12 +1,12 @@
 // GDC+ C++ compiler tests. Build & run:
-//   g++ -std=c++20 -Isrc tests/test_compiler.cpp src/gdc_compiler.cpp -o /tmp/test_compiler && /tmp/test_compiler
+//   g++ -std=c++20 -Isrc tests/test_compiler.cpp src/gdc_compiler.cpp src/level_pack.cpp -lz -o /tmp/test_compiler && /tmp/test_compiler
 // Parity: each example is compiled by the reference Python compiler (gdcplus.py) and compared byte for byte.
 #include "gdc_compiler.hpp"
-
-#include <zlib.h>
+#include "level_pack.hpp"
 
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -44,86 +44,18 @@ static std::string objectsOf(const gdc::CompileResult& r) {
     return pos == std::string::npos ? "" : r.fullLevelString.substr(pos + 1);
 }
 
-static std::string gzipCompress(const std::string& raw) {
-    z_stream strm{};
-    if (deflateInit2(&strm, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) return {};
-    strm.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(raw.data()));
-    strm.avail_in = static_cast<uInt>(raw.size());
-    std::string out;
-    char buf[4096];
-    int ret = Z_OK;
-    do {
-        strm.next_out = reinterpret_cast<Bytef*>(buf);
-        strm.avail_out = sizeof(buf);
-        ret = deflate(&strm, Z_FINISH);
-        if (ret != Z_OK && ret != Z_STREAM_END) { deflateEnd(&strm); return {}; }
-        out.append(buf, sizeof(buf) - strm.avail_out);
-    } while (ret != Z_STREAM_END);
-    deflateEnd(&strm);
-    return out;
-}
-
-static std::string gzipDecompress(const std::string& gz) {
-    z_stream strm{};
-    if (inflateInit2(&strm, 15 + 32) != Z_OK) return {};
-    strm.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(gz.data()));
-    strm.avail_in = static_cast<uInt>(gz.size());
-    std::string out;
-    char buf[4096];
-    int ret = Z_OK;
-    do {
-        strm.next_out = reinterpret_cast<Bytef*>(buf);
-        strm.avail_out = sizeof(buf);
-        ret = inflate(&strm, Z_NO_FLUSH);
-        if (ret != Z_OK && ret != Z_STREAM_END) { inflateEnd(&strm); return {}; }
-        out.append(buf, sizeof(buf) - strm.avail_out);
-    } while (ret != Z_STREAM_END);
-    inflateEnd(&strm);
-    return out;
-}
-
-static std::string base64UrlEncode(const std::string& raw) {
-    static constexpr char kTable[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    std::string out;
-    int val = 0, valb = -6;
-    for (unsigned char c : raw) {
-        val = (val << 8) + c;
-        valb += 8;
-        while (valb >= 0) {
-            out.push_back(kTable[(val >> valb) & 0x3F]);
-            valb -= 6;
-        }
+static gdc::CompileResult compileNoThrow(const std::string& source, const std::string& what) {
+    try {
+        return gdc::compile(source);
+    } catch (std::exception const& e) {
+        check(false, what + " threw std::exception: " + e.what());
+    } catch (...) {
+        check(false, what + " threw an unknown exception");
     }
-    if (valb > -6) out.push_back(kTable[((val << 8) >> (valb + 8)) & 0x3F]);
-    while (out.size() % 4) out.push_back('=');
-    return out;
-}
-
-static std::string base64UrlDecode(std::string in) {
-    for (char& c : in) {
-        if (c == '-') c = '+';
-        else if (c == '_') c = '/';
-    }
-    while (in.size() % 4) in.push_back('=');
-    static constexpr int kDec[256] = {
-        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,62,-1,-1,-1,63,52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-1,-1,-1,
-        -1,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,-1,-1,-1,-1,-1,
-        -1,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,-1,-1,-1,-1,-1
-    };
-    std::string out;
-    int val = 0, valb = -8;
-    for (unsigned char c : in) {
-        if (c == '=') break;
-        if (c > 127 || kDec[c] == -1) return {};
-        val = (val << 6) + kDec[c];
-        valb += 6;
-        if (valb >= 0) {
-            out.push_back(char((val >> valb) & 0xFF));
-            valb -= 8;
-        }
-    }
-    return out;
+    gdc::CompileResult r;
+    r.ok = false;
+    r.errorMessage = "threw";
+    return r;
 }
 
 int main() {
@@ -230,9 +162,9 @@ int main() {
         check(r.ok && r.headerString.find("1_26_2_18_3_12_") != std::string::npos, "custom bg #1A120C is written into kS38");
         check(r.ok && r.objectsString.find("1,1,2,15,3,15;") != std::string::npos, "chess-style snippet emits a block");
         check(r.ok && r.objectsString.find("1,901,2,") != std::string::npos, "chess-style snippet emits a move trigger");
-        auto packed = base64UrlEncode(gzipCompress(r.fullLevelString));
+        auto packed = gdc::packLevelString(r.fullLevelString);
         check(packed.rfind("H4sI", 0) == 0, "compressed local level string starts with H4sI");
-        check(gzipDecompress(base64UrlDecode(packed)) == r.fullLevelString, "gzip+url-safe-base64 round-trips the chess-style level string");
+        check(gdc::unpackPackedLevelString(packed) == r.fullLevelString, "gzip+url-safe-base64 round-trips the chess-style level string");
     }
     // errors carry line and column
     {
@@ -317,7 +249,7 @@ int main() {
         }
         check(!chess.empty(), "examples/chess.GDC can be read");
         check(chess.find("//") == std::string::npos, "chess.GDC has no // comments");
-        auto r = gdc::compile(chess);
+        auto r = compileNoThrow(chess, "examples/chess.GDC");
         check(r.ok, "examples/chess.GDC compiles: " + r.formattedError());
         check(r.ok && r.headerString.find("kA22,1") != std::string::npos, "chess level is platformer");
         check(r.ok && r.objectsString.find("1,211,") != std::string::npos, "chess board uses tile object 211");
@@ -325,11 +257,57 @@ int main() {
         check(r.ok && r.objectsString.find("1,3604,") != std::string::npos, "chess listens with event triggers");
         check(r.ok && r.objectsString.find("1,1817,") != std::string::npos && r.objectsString.find("1,3620,") != std::string::npos,
               "chess stores board state in pickup / item_compare triggers");
+        check(r.ok && r.objectCount + r.triggerCount == 3166, "chess emits 3166 objects & triggers");
+        check(r.ok && r.groupCount == 1026, "chess emits 1026 groups");
         check(r.ok && r.totalCount() > 500 && r.totalCount() < 8000, "chess object+trigger count stays Android-friendly: " + std::to_string(r.totalCount()));
+        auto packed = gdc::packLevelString(r.fullLevelString);
+        check(!packed.empty() && packed.rfind("H4sI", 0) == 0, "chess gzip+base64 pack starts with H4sI");
+        check(gdc::unpackPackedLevelString(packed) == r.fullLevelString, "chess gzip+base64 pack round-trips with zero errors");
+        check(gdc::looksLikeLevelString(r.fullLevelString), "chess full level string looks like GD 2.2091 data");
         std::string flat = chess;
         for (char& c : flat) if (c == '\n') c = ' ';
-        auto one = gdc::compile(flat);
+        auto one = compileNoThrow(flat, "flattened chess.GDC");
         check(one.ok && one.totalCount() == r.totalCount(), "chess.GDC still compiles when pasted onto one line");
+    }
+
+    // Crash-safety: malformed, huge, and deeply nested inputs must not throw.
+    {
+        auto shortColor = compileNoThrow("level \"x\" { bg: \"#FFF\"; }\nblock(0, 0);\n", "short #FFF color");
+        check(shortColor.ok && shortColor.headerString.find("1_255_2_255_3_255_") != std::string::npos,
+              "short #FFF color expands instead of throwing: " + shortColor.formattedError());
+        auto badColor = compileNoThrow("level \"x\" { bg: \"#ZZZZZZ\"; }\nblock(0, 0);\n", "invalid color");
+        check(!badColor.ok, "invalid color is a compile error, not a crash: " + badColor.formattedError());
+
+        std::string deep = "block(";
+        deep.append(4000, '(');
+        deep += "0";
+        deep.append(4000, ')');
+        deep += ", 0);\n";
+        auto nested = compileNoThrow(deep, "4000 nested parentheses");
+        check(!nested.ok && nested.errorMessage.find("too deep") != std::string::npos,
+              "deep parentheses fail cleanly: " + nested.formattedError());
+
+        std::string unary(300, '!');
+        unary += "true;\n";
+        auto bangs = compileNoThrow(std::string("if ") + unary, "300 unary bangs");
+        check(!bangs.ok, "deep unary operators fail cleanly: " + bangs.formattedError());
+
+        auto garbage = compileNoThrow(std::string(20000, '@'), "20k unexpected characters");
+        check(!garbage.ok, "huge malformed source is a compile error");
+
+        std::string huge(9u * 1024u * 1024u, 'x');
+        auto tooBig = compileNoThrow(huge, "9MB source");
+        check(!tooBig.ok && tooBig.errorMessage.find("too large") != std::string::npos, "oversized source is rejected without compiling");
+
+        check(gdc::packLevelString("").empty(), "packing an empty string fails cleanly");
+        check(gdc::unpackPackedLevelString("").empty(), "unpacking an empty string fails cleanly");
+        check(gdc::unpackPackedLevelString("%%%%not-base64%%%%").empty(), "unpacking garbage base64 fails cleanly");
+        check(gdc::gzipDecompress("not gzip").empty(), "decompressing truncated gzip fails cleanly");
+        check(gdc::gzipDecompress(std::string(64, '\0')).empty(), "decompressing zero bytes fails cleanly");
+        auto tiny = gdc::compile("block(0, 0);");
+        auto packedTiny = gdc::packLevelString(tiny.fullLevelString);
+        check(!packedTiny.empty() && gdc::unpackPackedLevelString(packedTiny) == tiny.fullLevelString,
+              "tiny level gzip+base64 round-trips");
     }
 
     std::cout << "\n" << (checks - failures) << "/" << checks << " checks passed\n";
