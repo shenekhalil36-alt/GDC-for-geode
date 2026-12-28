@@ -153,6 +153,49 @@ bool isDigit(char c) { return c >= '0' && c <= '9'; }
 bool isAlpha(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || static_cast<unsigned char>(c) >= 0x80; }
 bool isAlnum(char c) { return isAlpha(c) || isDigit(c); }
 bool isHex(char c) { return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
+bool isSpaceOrTab(char c) { return c == ' ' || c == '\t'; }
+
+bool isMarkdownFenceLine(const std::string& line) {
+    size_t i = 0;
+    while (i < line.size() && isSpaceOrTab(line[i])) i++;
+    if (i + 3 > line.size() || line[i] != '`' || line[i + 1] != '`' || line[i + 2] != '`') return false;
+    i += 3;
+    while (i < line.size() && (isAlnum(line[i]) || line[i] == '+' || line[i] == '-' || line[i] == '_' || line[i] == '.')) i++;
+    while (i < line.size() && (isSpaceOrTab(line[i]) || line[i] == '\r')) i++;
+    return i == line.size();
+}
+
+size_t lineEndIndex(const std::string& s, size_t start) {
+    size_t i = start;
+    while (i < s.size() && s[i] != '\n' && s[i] != '\r') i++;
+    return i;
+}
+
+size_t skipLineBreak(const std::string& s, size_t i) {
+    if (i < s.size() && s[i] == '\r') i++;
+    if (i < s.size() && s[i] == '\n') i++;
+    return i;
+}
+
+// If the source was copied from chat, drop a leading ``` / ```gdc fence line
+// and a matching trailing ``` fence line so the inner GDC+ still compiles.
+std::string stripMarkdownCodeFences(std::string source) {
+    if (source.empty()) return source;
+    size_t firstEnd = lineEndIndex(source, 0);
+    if (!isMarkdownFenceLine(source.substr(0, firstEnd))) return source;
+
+    size_t body = skipLineBreak(source, firstEnd);
+    std::string rest = source.substr(body);
+
+    size_t end = rest.size();
+    while (end > 0 && (rest[end - 1] == '\n' || rest[end - 1] == '\r')) end--;
+    size_t lastStart = end;
+    while (lastStart > 0 && rest[lastStart - 1] != '\n' && rest[lastStart - 1] != '\r') lastStart--;
+    if (isMarkdownFenceLine(rest.substr(lastStart, end - lastStart))) {
+        rest.resize(lastStart);
+    }
+    return rest;
+}
 
 // length in characters (UTF-8 code points), matching Python string indexing
 size_t charLen(const std::string& s) {
@@ -236,17 +279,30 @@ std::vector<Token> tokenize(const std::string& src) {
             continue;
         }
         if (c == '#') {
+            // "# comment", "## heading", or a lone "#" are line comments.
+            // Colors start with a hex digit immediately after '#'.
+            if (i + 1 >= n) {
+                adv();
+                continue;
+            }
+            char next = src[i + 1];
+            if (next == '#' || next == ' ' || next == '\t' || next == '\r' || next == '\n') {
+                while (i < n && src[i] != '\n') adv();
+                continue;
+            }
             adv();
             size_t j = i;
             while (j < n && isHex(src[j])) j++;
             std::string hexd = src.substr(i, j - i);
-            if (hexd.size() == 3) {
+            if (hexd.size() == 3 || hexd.size() == 4) {
                 std::string e;
-                for (char h : hexd) { e += h; e += h; }
+                for (size_t k = 0; k < 3; k++) { e += hexd[k]; e += hexd[k]; }
                 hexd = e;
+            } else if (hexd.size() == 8) {
+                hexd.resize(6);
             }
             if (hexd.size() != 6) {
-                fail("a color must be #RGB or #RRGGBB", sl, sc);
+                fail("a color must be #RGB, #RGBA, #RRGGBB or #RRGGBBAA", sl, sc);
                 return tokens;
             }
             adv(j - i);
@@ -878,14 +934,17 @@ bool isHexDigit(char c) {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
 
-// Accepts #RGB / #RRGGBB (optional '#'). Never throws; invalid input becomes white.
+// Accepts #RGB / #RGBA / #RRGGBB / #RRGGBBAA (optional '#'). Never throws; invalid input becomes white.
 std::string normalizeHexColor(std::string hex) {
     if (!hex.empty() && hex[0] == '#') hex.erase(hex.begin());
     for (char& c : hex) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    if (hex.size() == 3 && isHexDigit(hex[0]) && isHexDigit(hex[1]) && isHexDigit(hex[2])) {
+    for (char c : hex) if (!isHexDigit(c)) return "#FFFFFF";
+    if ((hex.size() == 3 || hex.size() == 4) && isHexDigit(hex[0]) && isHexDigit(hex[1]) && isHexDigit(hex[2])) {
         std::string expanded;
-        for (char h : hex) { expanded += h; expanded += h; }
+        for (size_t k = 0; k < 3; k++) { expanded += hex[k]; expanded += hex[k]; }
         hex = std::move(expanded);
+    } else if (hex.size() == 8) {
+        hex.resize(6);
     }
     if (hex.size() != 6) return "#FFFFFF";
     for (char c : hex) if (!isHexDigit(c)) return "#FFFFFF";
@@ -1302,7 +1361,7 @@ private:
         std::string normalized = normalizeHexColor(raw);
         std::string check = raw;
         if (!check.empty() && check[0] == '#') check.erase(check.begin());
-        if (check.size() != 3 && check.size() != 6) {
+        if (check.size() != 3 && check.size() != 4 && check.size() != 6 && check.size() != 8) {
             fail(what + " must be a color like #FF2E63, got " + show(v), line, col);
             return "#FFFFFF";
         }
@@ -2241,7 +2300,7 @@ CompileResult compile(const std::string& source) {
             r.errorCol = 1;
             return r;
         }
-        auto tokens = tokenize(source);
+        auto tokens = tokenize(stripMarkdownCodeFences(source));
         if (failed()) return errorResult();
         Program prog = Parser(std::move(tokens)).parse();
         if (failed()) return errorResult();

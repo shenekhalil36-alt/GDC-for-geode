@@ -141,6 +141,17 @@ int main() {
               "examples/chess.GDC object/trigger counts stay non-zero");
         check(r.ok && r.groupCount == 1026, "examples/chess.GDC still emits 1026 groups");
     }
+    {
+        auto r = compileNoThrow("level \"x\" { bg: #12; }\nblock(0, 0);\n", "invalid #12 color");
+        check(!r.ok && r.errorMessage.find("color") != std::string::npos,
+              "invalid hex #12 returns a compile error without throwing: " + r.formattedError());
+        auto rgba = compileNoThrow("level \"c\" { bg: #F00A; ground: #11223344; }\nblock(0, 0);\n", "#RGBA / #RRGGBBAA");
+        check(rgba.ok, "#RGBA and #RRGGBBAA compile without throwing: " + rgba.formattedError());
+        auto comments = compileNoThrow("# comment\n## heading\nblock(0, 0);\n", "# comments");
+        check(comments.ok && comments.objectCount == 1, "# comments compile without throwing: " + comments.formattedError());
+        auto fenced = compileNoThrow("```gdc\nblock(0, 0);\n```\n", "markdown fence");
+        check(fenced.ok && fenced.objectCount == 1, "Markdown fences compile without throwing: " + fenced.formattedError());
+    }
 
     std::cout << "\n" << (checks - failures) << "/" << checks << " checks passed\n";
     return failures ? 1 : 0;

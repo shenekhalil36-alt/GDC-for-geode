@@ -5,7 +5,7 @@
     },
     "id": "shene.gd-code-plus",
     "name": "GD Code+",
-    "version": "v1.3.0",
+    "version": "v1.3.1",
     "developer": "Shene Khalil",
     "description": "Pick a .GDC file or write GDC+ in the built-in Code Editor, choose one of your levels, and place the compiled blocks and triggers in Geometry Dash's editor.",
     "tags": ["editor", "utility"]
