@@ -32,7 +32,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
-#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <memory>
@@ -83,16 +82,19 @@ void logPhase(char const* phase) {
 
 std::mutex g_lastRunMutex;
 
-std::filesystem::path lastRunLogPath() {
-    if (auto mod = Mod::get()) return mod->getSaveDir() / "last-run.log";
-    return std::filesystem::path("last-run.log");
+std::string lastRunLogPath() {
+    // Geode 6.2.0 Mod::getSaveDir() returns asp::fs::Path, not std::filesystem::path.
+    if (auto mod = Mod::get()) {
+        return geode::utils::string::pathToString(mod->getSaveDir() / "last-run.log");
+    }
+    return "last-run.log";
 }
 
 void lastRunWrite(std::string const& line, bool truncate) {
     std::lock_guard<std::mutex> lock(g_lastRunMutex);
     try {
         auto path = lastRunLogPath();
-        FILE* fp = std::fopen(path.string().c_str(), truncate ? "w" : "a");
+        FILE* fp = std::fopen(path.c_str(), truncate ? "w" : "a");
         if (!fp) return;
         std::fputs(line.c_str(), fp);
         std::fputc('\n', fp);
