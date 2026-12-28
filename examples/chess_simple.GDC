@@ -1,0 +1,261 @@
+// ============================================================
+//  GD Code+ : SIMPLE CHESS   (free-move chess, no rules enforced)
+// ------------------------------------------------------------
+//  Platformer controls (the player is hidden).
+//  JUMP changes the mode. There are 4 modes:
+//
+//   SELECT mode (start):
+//     LEFT = previous piece     RIGHT = next piece
+//   MOVE X mode:
+//     LEFT = move piece left    RIGHT = move piece right
+//   MOVE Y mode:
+//     LEFT = move piece down    RIGHT = move piece up
+//   CAPTURE mode:
+//     LEFT or RIGHT = hide the selected piece (capture it)
+//
+//  The yellow ring marks the selected piece.
+//  Restart the level to reset the board.
+// ============================================================
+
+level "Simple Chess" {
+    platformer: true;
+    speed: 1x;
+    bg: #1A120C;
+    ground: #2A1C12;
+    color1: #F0D9B5;   // light square
+    color2: #B58863;   // dark square
+    color3: #6B4423;   // frame
+    color4: #FFF8E7;   // white pieces
+    color5: #2B1D14;   // black pieces
+    color6: #FFE14D;   // selection ring
+    color7: #F4E6C8;   // labels
+    color8: #7CFF6B;   // SELECT text
+    color9: #6BD5FF;   // MOVE X text
+    color10: #FFB86B;  // MOVE Y text
+    color11: #FF6B81;  // CAPTURE text
+}
+
+item sel;    // selected piece, 0..31
+item mode;   // 0 = SELECT, 1 = MOVE X, 2 = MOVE Y, 3 = CAPTURE
+
+// ---------- board ----------
+let ox = 2;   // grid x of the a-file
+let oy = 2;   // grid y of rank 1
+
+// frame: one big square behind the board
+tile(ox + 3.5, oy + 3.5, scale: 8.6, color: 3, z_order: -2, no_touch: true);
+// 64 squares, a1 (bottom left) is dark
+for r in 0..8 {
+    for f in 0..8 {
+        let c = 1;
+        if (f + r) % 2 == 0 { c = 2; }
+        tile(ox + f, oy + r, color: c, z_order: -1, no_touch: true);
+    }
+}
+text(ox + 3.5, oy + 8.6, "SIMPLE CHESS", color: 7, scale: 0.6, no_touch: true);
+text(ox + 3.5, oy - 1.0, "JUMP = CHANGE MODE (SELECT / MOVE X / MOVE Y / CAPTURE)", color: 7, scale: 0.36, no_touch: true);
+text(ox + 3.5, oy - 1.55, "SELECT: LEFT/RIGHT = PICK PIECE     MOVE X: LEFT/RIGHT", color: 7, scale: 0.36, no_touch: true);
+text(ox + 3.5, oy - 2.1, "MOVE Y: LEFT = DOWN, RIGHT = UP     CAPTURE: LEFT/RIGHT = HIDE", color: 7, scale: 0.36, no_touch: true);
+text(ox - 1.35, oy + 7.6, "SELECT", color: 8, scale: 0.38, group: hud0, no_touch: true);
+text(ox - 1.35, oy + 7.6, "MOVE X", color: 9, scale: 0.38, group: hud1, no_touch: true);
+text(ox - 1.35, oy + 7.6, "MOVE Y", color: 10, scale: 0.38, group: hud2, no_touch: true);
+text(ox - 1.35, oy + 7.6, "CAPTURE", color: 11, scale: 0.34, group: hud3, no_touch: true);
+
+// ---------- pieces ----------
+// each piece = a round base + its letter, both in the piece's own group
+fn piece(f, r, letter, side, g) {
+    let base = 5;
+    let ink = 4;
+    if side == 0 { base = 4; ink = 5; }
+    orb(ox + f, oy + r, yellow, scale: 0.62, color: base, group: g, z_order: 2, no_touch: true);
+    text(ox + f, oy + r, letter, scale: 0.45, color: ink, group: g, z_order: 3, no_touch: true);
+}
+piece(0, 0, "R", 0, p0); piece(1, 0, "N", 0, p1); piece(2, 0, "B", 0, p2); piece(3, 0, "Q", 0, p3); piece(4, 0, "K", 0, p4); piece(5, 0, "B", 0, p5); piece(6, 0, "N", 0, p6); piece(7, 0, "R", 0, p7);
+piece(0, 1, "P", 0, p8); piece(1, 1, "P", 0, p9); piece(2, 1, "P", 0, p10); piece(3, 1, "P", 0, p11); piece(4, 1, "P", 0, p12); piece(5, 1, "P", 0, p13); piece(6, 1, "P", 0, p14); piece(7, 1, "P", 0, p15);
+piece(0, 6, "P", 1, p16); piece(1, 6, "P", 1, p17); piece(2, 6, "P", 1, p18); piece(3, 6, "P", 1, p19); piece(4, 6, "P", 1, p20); piece(5, 6, "P", 1, p21); piece(6, 6, "P", 1, p22); piece(7, 6, "P", 1, p23);
+piece(0, 7, "R", 1, p24); piece(1, 7, "N", 1, p25); piece(2, 7, "B", 1, p26); piece(3, 7, "Q", 1, p27); piece(4, 7, "K", 1, p28); piece(5, 7, "B", 1, p29); piece(6, 7, "N", 1, p30); piece(7, 7, "R", 1, p31);
+
+// selection ring (starts on piece 0, the white rook on a1) and camera center
+orb(ox, oy, yellow, scale: 0.9, color: 6, group: ring, z_order: 1, no_touch: true);
+tile(ox + 3.5, oy + 3.5, scale: 0.1, group: cam, no_touch: true);
+
+// ---------- per-piece actions ----------
+// each small group does one thing to one piece
+// These groups are declared in this order, so their numbers are fixed:
+// L = move left (1-32), R = right (33-64), U = up (65-96),
+// D = down (97-128), H = hide (129-160), S = ring snap (161-192).
+// left
+group L0 { move(at: 0, group: p0, dx: -1, dy: 0, time: 0.08); }  group L1 { move(at: 0, group: p1, dx: -1, dy: 0, time: 0.08); }  group L2 { move(at: 0, group: p2, dx: -1, dy: 0, time: 0.08); }  group L3 { move(at: 0, group: p3, dx: -1, dy: 0, time: 0.08); }
+group L4 { move(at: 0, group: p4, dx: -1, dy: 0, time: 0.08); }  group L5 { move(at: 0, group: p5, dx: -1, dy: 0, time: 0.08); }  group L6 { move(at: 0, group: p6, dx: -1, dy: 0, time: 0.08); }  group L7 { move(at: 0, group: p7, dx: -1, dy: 0, time: 0.08); }
+group L8 { move(at: 0, group: p8, dx: -1, dy: 0, time: 0.08); }  group L9 { move(at: 0, group: p9, dx: -1, dy: 0, time: 0.08); }  group L10 { move(at: 0, group: p10, dx: -1, dy: 0, time: 0.08); }  group L11 { move(at: 0, group: p11, dx: -1, dy: 0, time: 0.08); }
+group L12 { move(at: 0, group: p12, dx: -1, dy: 0, time: 0.08); }  group L13 { move(at: 0, group: p13, dx: -1, dy: 0, time: 0.08); }  group L14 { move(at: 0, group: p14, dx: -1, dy: 0, time: 0.08); }  group L15 { move(at: 0, group: p15, dx: -1, dy: 0, time: 0.08); }
+group L16 { move(at: 0, group: p16, dx: -1, dy: 0, time: 0.08); }  group L17 { move(at: 0, group: p17, dx: -1, dy: 0, time: 0.08); }  group L18 { move(at: 0, group: p18, dx: -1, dy: 0, time: 0.08); }  group L19 { move(at: 0, group: p19, dx: -1, dy: 0, time: 0.08); }
+group L20 { move(at: 0, group: p20, dx: -1, dy: 0, time: 0.08); }  group L21 { move(at: 0, group: p21, dx: -1, dy: 0, time: 0.08); }  group L22 { move(at: 0, group: p22, dx: -1, dy: 0, time: 0.08); }  group L23 { move(at: 0, group: p23, dx: -1, dy: 0, time: 0.08); }
+group L24 { move(at: 0, group: p24, dx: -1, dy: 0, time: 0.08); }  group L25 { move(at: 0, group: p25, dx: -1, dy: 0, time: 0.08); }  group L26 { move(at: 0, group: p26, dx: -1, dy: 0, time: 0.08); }  group L27 { move(at: 0, group: p27, dx: -1, dy: 0, time: 0.08); }
+group L28 { move(at: 0, group: p28, dx: -1, dy: 0, time: 0.08); }  group L29 { move(at: 0, group: p29, dx: -1, dy: 0, time: 0.08); }  group L30 { move(at: 0, group: p30, dx: -1, dy: 0, time: 0.08); }  group L31 { move(at: 0, group: p31, dx: -1, dy: 0, time: 0.08); }
+// right
+group R0 { move(at: 0, group: p0, dx: 1, dy: 0, time: 0.08); }  group R1 { move(at: 0, group: p1, dx: 1, dy: 0, time: 0.08); }  group R2 { move(at: 0, group: p2, dx: 1, dy: 0, time: 0.08); }  group R3 { move(at: 0, group: p3, dx: 1, dy: 0, time: 0.08); }
+group R4 { move(at: 0, group: p4, dx: 1, dy: 0, time: 0.08); }  group R5 { move(at: 0, group: p5, dx: 1, dy: 0, time: 0.08); }  group R6 { move(at: 0, group: p6, dx: 1, dy: 0, time: 0.08); }  group R7 { move(at: 0, group: p7, dx: 1, dy: 0, time: 0.08); }
+group R8 { move(at: 0, group: p8, dx: 1, dy: 0, time: 0.08); }  group R9 { move(at: 0, group: p9, dx: 1, dy: 0, time: 0.08); }  group R10 { move(at: 0, group: p10, dx: 1, dy: 0, time: 0.08); }  group R11 { move(at: 0, group: p11, dx: 1, dy: 0, time: 0.08); }
+group R12 { move(at: 0, group: p12, dx: 1, dy: 0, time: 0.08); }  group R13 { move(at: 0, group: p13, dx: 1, dy: 0, time: 0.08); }  group R14 { move(at: 0, group: p14, dx: 1, dy: 0, time: 0.08); }  group R15 { move(at: 0, group: p15, dx: 1, dy: 0, time: 0.08); }
+group R16 { move(at: 0, group: p16, dx: 1, dy: 0, time: 0.08); }  group R17 { move(at: 0, group: p17, dx: 1, dy: 0, time: 0.08); }  group R18 { move(at: 0, group: p18, dx: 1, dy: 0, time: 0.08); }  group R19 { move(at: 0, group: p19, dx: 1, dy: 0, time: 0.08); }
+group R20 { move(at: 0, group: p20, dx: 1, dy: 0, time: 0.08); }  group R21 { move(at: 0, group: p21, dx: 1, dy: 0, time: 0.08); }  group R22 { move(at: 0, group: p22, dx: 1, dy: 0, time: 0.08); }  group R23 { move(at: 0, group: p23, dx: 1, dy: 0, time: 0.08); }
+group R24 { move(at: 0, group: p24, dx: 1, dy: 0, time: 0.08); }  group R25 { move(at: 0, group: p25, dx: 1, dy: 0, time: 0.08); }  group R26 { move(at: 0, group: p26, dx: 1, dy: 0, time: 0.08); }  group R27 { move(at: 0, group: p27, dx: 1, dy: 0, time: 0.08); }
+group R28 { move(at: 0, group: p28, dx: 1, dy: 0, time: 0.08); }  group R29 { move(at: 0, group: p29, dx: 1, dy: 0, time: 0.08); }  group R30 { move(at: 0, group: p30, dx: 1, dy: 0, time: 0.08); }  group R31 { move(at: 0, group: p31, dx: 1, dy: 0, time: 0.08); }
+// up
+group U0 { move(at: 0, group: p0, dx: 0, dy: 1, time: 0.08); }  group U1 { move(at: 0, group: p1, dx: 0, dy: 1, time: 0.08); }  group U2 { move(at: 0, group: p2, dx: 0, dy: 1, time: 0.08); }  group U3 { move(at: 0, group: p3, dx: 0, dy: 1, time: 0.08); }
+group U4 { move(at: 0, group: p4, dx: 0, dy: 1, time: 0.08); }  group U5 { move(at: 0, group: p5, dx: 0, dy: 1, time: 0.08); }  group U6 { move(at: 0, group: p6, dx: 0, dy: 1, time: 0.08); }  group U7 { move(at: 0, group: p7, dx: 0, dy: 1, time: 0.08); }
+group U8 { move(at: 0, group: p8, dx: 0, dy: 1, time: 0.08); }  group U9 { move(at: 0, group: p9, dx: 0, dy: 1, time: 0.08); }  group U10 { move(at: 0, group: p10, dx: 0, dy: 1, time: 0.08); }  group U11 { move(at: 0, group: p11, dx: 0, dy: 1, time: 0.08); }
+group U12 { move(at: 0, group: p12, dx: 0, dy: 1, time: 0.08); }  group U13 { move(at: 0, group: p13, dx: 0, dy: 1, time: 0.08); }  group U14 { move(at: 0, group: p14, dx: 0, dy: 1, time: 0.08); }  group U15 { move(at: 0, group: p15, dx: 0, dy: 1, time: 0.08); }
+group U16 { move(at: 0, group: p16, dx: 0, dy: 1, time: 0.08); }  group U17 { move(at: 0, group: p17, dx: 0, dy: 1, time: 0.08); }  group U18 { move(at: 0, group: p18, dx: 0, dy: 1, time: 0.08); }  group U19 { move(at: 0, group: p19, dx: 0, dy: 1, time: 0.08); }
+group U20 { move(at: 0, group: p20, dx: 0, dy: 1, time: 0.08); }  group U21 { move(at: 0, group: p21, dx: 0, dy: 1, time: 0.08); }  group U22 { move(at: 0, group: p22, dx: 0, dy: 1, time: 0.08); }  group U23 { move(at: 0, group: p23, dx: 0, dy: 1, time: 0.08); }
+group U24 { move(at: 0, group: p24, dx: 0, dy: 1, time: 0.08); }  group U25 { move(at: 0, group: p25, dx: 0, dy: 1, time: 0.08); }  group U26 { move(at: 0, group: p26, dx: 0, dy: 1, time: 0.08); }  group U27 { move(at: 0, group: p27, dx: 0, dy: 1, time: 0.08); }
+group U28 { move(at: 0, group: p28, dx: 0, dy: 1, time: 0.08); }  group U29 { move(at: 0, group: p29, dx: 0, dy: 1, time: 0.08); }  group U30 { move(at: 0, group: p30, dx: 0, dy: 1, time: 0.08); }  group U31 { move(at: 0, group: p31, dx: 0, dy: 1, time: 0.08); }
+// down
+group D0 { move(at: 0, group: p0, dx: 0, dy: -1, time: 0.08); }  group D1 { move(at: 0, group: p1, dx: 0, dy: -1, time: 0.08); }  group D2 { move(at: 0, group: p2, dx: 0, dy: -1, time: 0.08); }  group D3 { move(at: 0, group: p3, dx: 0, dy: -1, time: 0.08); }
+group D4 { move(at: 0, group: p4, dx: 0, dy: -1, time: 0.08); }  group D5 { move(at: 0, group: p5, dx: 0, dy: -1, time: 0.08); }  group D6 { move(at: 0, group: p6, dx: 0, dy: -1, time: 0.08); }  group D7 { move(at: 0, group: p7, dx: 0, dy: -1, time: 0.08); }
+group D8 { move(at: 0, group: p8, dx: 0, dy: -1, time: 0.08); }  group D9 { move(at: 0, group: p9, dx: 0, dy: -1, time: 0.08); }  group D10 { move(at: 0, group: p10, dx: 0, dy: -1, time: 0.08); }  group D11 { move(at: 0, group: p11, dx: 0, dy: -1, time: 0.08); }
+group D12 { move(at: 0, group: p12, dx: 0, dy: -1, time: 0.08); }  group D13 { move(at: 0, group: p13, dx: 0, dy: -1, time: 0.08); }  group D14 { move(at: 0, group: p14, dx: 0, dy: -1, time: 0.08); }  group D15 { move(at: 0, group: p15, dx: 0, dy: -1, time: 0.08); }
+group D16 { move(at: 0, group: p16, dx: 0, dy: -1, time: 0.08); }  group D17 { move(at: 0, group: p17, dx: 0, dy: -1, time: 0.08); }  group D18 { move(at: 0, group: p18, dx: 0, dy: -1, time: 0.08); }  group D19 { move(at: 0, group: p19, dx: 0, dy: -1, time: 0.08); }
+group D20 { move(at: 0, group: p20, dx: 0, dy: -1, time: 0.08); }  group D21 { move(at: 0, group: p21, dx: 0, dy: -1, time: 0.08); }  group D22 { move(at: 0, group: p22, dx: 0, dy: -1, time: 0.08); }  group D23 { move(at: 0, group: p23, dx: 0, dy: -1, time: 0.08); }
+group D24 { move(at: 0, group: p24, dx: 0, dy: -1, time: 0.08); }  group D25 { move(at: 0, group: p25, dx: 0, dy: -1, time: 0.08); }  group D26 { move(at: 0, group: p26, dx: 0, dy: -1, time: 0.08); }  group D27 { move(at: 0, group: p27, dx: 0, dy: -1, time: 0.08); }
+group D28 { move(at: 0, group: p28, dx: 0, dy: -1, time: 0.08); }  group D29 { move(at: 0, group: p29, dx: 0, dy: -1, time: 0.08); }  group D30 { move(at: 0, group: p30, dx: 0, dy: -1, time: 0.08); }  group D31 { move(at: 0, group: p31, dx: 0, dy: -1, time: 0.08); }
+// hide
+group H0 { toggle(at: 0, group: p0, active: false); }  group H1 { toggle(at: 0, group: p1, active: false); }  group H2 { toggle(at: 0, group: p2, active: false); }  group H3 { toggle(at: 0, group: p3, active: false); }
+group H4 { toggle(at: 0, group: p4, active: false); }  group H5 { toggle(at: 0, group: p5, active: false); }  group H6 { toggle(at: 0, group: p6, active: false); }  group H7 { toggle(at: 0, group: p7, active: false); }
+group H8 { toggle(at: 0, group: p8, active: false); }  group H9 { toggle(at: 0, group: p9, active: false); }  group H10 { toggle(at: 0, group: p10, active: false); }  group H11 { toggle(at: 0, group: p11, active: false); }
+group H12 { toggle(at: 0, group: p12, active: false); }  group H13 { toggle(at: 0, group: p13, active: false); }  group H14 { toggle(at: 0, group: p14, active: false); }  group H15 { toggle(at: 0, group: p15, active: false); }
+group H16 { toggle(at: 0, group: p16, active: false); }  group H17 { toggle(at: 0, group: p17, active: false); }  group H18 { toggle(at: 0, group: p18, active: false); }  group H19 { toggle(at: 0, group: p19, active: false); }
+group H20 { toggle(at: 0, group: p20, active: false); }  group H21 { toggle(at: 0, group: p21, active: false); }  group H22 { toggle(at: 0, group: p22, active: false); }  group H23 { toggle(at: 0, group: p23, active: false); }
+group H24 { toggle(at: 0, group: p24, active: false); }  group H25 { toggle(at: 0, group: p25, active: false); }  group H26 { toggle(at: 0, group: p26, active: false); }  group H27 { toggle(at: 0, group: p27, active: false); }
+group H28 { toggle(at: 0, group: p28, active: false); }  group H29 { toggle(at: 0, group: p29, active: false); }  group H30 { toggle(at: 0, group: p30, active: false); }  group H31 { toggle(at: 0, group: p31, active: false); }
+// snap
+group S0 { move(at: 0, group: ring, to: p0, time: 0); }  group S1 { move(at: 0, group: ring, to: p1, time: 0); }  group S2 { move(at: 0, group: ring, to: p2, time: 0); }  group S3 { move(at: 0, group: ring, to: p3, time: 0); }
+group S4 { move(at: 0, group: ring, to: p4, time: 0); }  group S5 { move(at: 0, group: ring, to: p5, time: 0); }  group S6 { move(at: 0, group: ring, to: p6, time: 0); }  group S7 { move(at: 0, group: ring, to: p7, time: 0); }
+group S8 { move(at: 0, group: ring, to: p8, time: 0); }  group S9 { move(at: 0, group: ring, to: p9, time: 0); }  group S10 { move(at: 0, group: ring, to: p10, time: 0); }  group S11 { move(at: 0, group: ring, to: p11, time: 0); }
+group S12 { move(at: 0, group: ring, to: p12, time: 0); }  group S13 { move(at: 0, group: ring, to: p13, time: 0); }  group S14 { move(at: 0, group: ring, to: p14, time: 0); }  group S15 { move(at: 0, group: ring, to: p15, time: 0); }
+group S16 { move(at: 0, group: ring, to: p16, time: 0); }  group S17 { move(at: 0, group: ring, to: p17, time: 0); }  group S18 { move(at: 0, group: ring, to: p18, time: 0); }  group S19 { move(at: 0, group: ring, to: p19, time: 0); }
+group S20 { move(at: 0, group: ring, to: p20, time: 0); }  group S21 { move(at: 0, group: ring, to: p21, time: 0); }  group S22 { move(at: 0, group: ring, to: p22, time: 0); }  group S23 { move(at: 0, group: ring, to: p23, time: 0); }
+group S24 { move(at: 0, group: ring, to: p24, time: 0); }  group S25 { move(at: 0, group: ring, to: p25, time: 0); }  group S26 { move(at: 0, group: ring, to: p26, time: 0); }  group S27 { move(at: 0, group: ring, to: p27, time: 0); }
+group S28 { move(at: 0, group: ring, to: p28, time: 0); }  group S29 { move(at: 0, group: ring, to: p29, time: 0); }  group S30 { move(at: 0, group: ring, to: p30, time: 0); }  group S31 { move(at: 0, group: ring, to: p31, time: 0); }
+
+// one group per piece
+group p0 {} group p1 {} group p2 {} group p3 {} group p4 {} group p5 {} group p6 {} group p7 {}
+group p8 {} group p9 {} group p10 {} group p11 {} group p12 {} group p13 {} group p14 {} group p15 {}
+group p16 {} group p17 {} group p18 {} group p19 {} group p20 {} group p21 {} group p22 {} group p23 {}
+group p24 {} group p25 {} group p26 {} group p27 {} group p28 {} group p29 {} group p30 {} group p31 {}
+
+// ---------- start ----------
+spawn(at: 0, group: boot);
+
+group boot {
+    hide_player(at: 0);
+    camera_static(at: 0, target: cam, time: 0);
+    camera_zoom(at: 0, zoom: 0.9, time: 0);
+    pickup(at: 0, item: sel, count: 0, override: true);
+    pickup(at: 0, item: mode, count: 0, override: true);
+    toggle(at: 0, group: hud1, active: false);
+    toggle(at: 0, group: hud2, active: false);
+    toggle(at: 0, group: hud3, active: false);
+    event(at: 0, on: left_down, group: on_left);
+    event(at: 0, on: right_down, group: on_right);
+    event(at: 0, on: jump_down, group: on_jump);
+}
+
+// ---------- buttons ----------
+group on_left {
+    instant_count(at: 0, item: mode, target: prev_piece, count: 0, cmp: eq);
+    instant_count(at: 0, item: mode, target: move_left, count: 1, cmp: eq);
+    instant_count(at: 0, item: mode, target: move_down, count: 2, cmp: eq);
+    instant_count(at: 0, item: mode, target: hide_piece, count: 3, cmp: eq);
+}
+group on_right {
+    instant_count(at: 0, item: mode, target: next_piece, count: 0, cmp: eq);
+    instant_count(at: 0, item: mode, target: move_right, count: 1, cmp: eq);
+    instant_count(at: 0, item: mode, target: move_up, count: 2, cmp: eq);
+    instant_count(at: 0, item: mode, target: hide_piece, count: 3, cmp: eq);
+}
+group on_jump {
+    pickup(at: 0, item: mode, count: 1);
+    instant_count(at: 0, item: mode, target: mode_wrap, count: 4, cmp: eq);
+    instant_count(at: 0, item: mode, target: show_mode, count: 4, cmp: lt);
+}
+group mode_wrap {
+    pickup(at: 0, item: mode, count: 0, override: true);
+    spawn(at: 0, group: show_mode);
+}
+
+group show_mode {
+    toggle(at: 0, group: hud0, active: false);
+    toggle(at: 0, group: hud1, active: false);
+    toggle(at: 0, group: hud2, active: false);
+    toggle(at: 0, group: hud3, active: false);
+    instant_count(at: 0, item: mode, target: show0, count: 0, cmp: eq);
+    instant_count(at: 0, item: mode, target: show1, count: 1, cmp: eq);
+    instant_count(at: 0, item: mode, target: show2, count: 2, cmp: eq);
+    instant_count(at: 0, item: mode, target: show3, count: 3, cmp: eq);
+}
+group show0 { toggle(at: 0, group: hud0, active: true); }
+group show1 { toggle(at: 0, group: hud1, active: true); }
+group show2 { toggle(at: 0, group: hud2, active: true); }
+group show3 { toggle(at: 0, group: hud3, active: true); }
+
+// ---------- select a piece ----------
+group next_piece {
+    pickup(at: 0, item: sel, count: 1);
+    instant_count(at: 0, item: sel, target: next_wrap, count: 32, cmp: eq);
+    instant_count(at: 0, item: sel, target: snap_ring, count: 32, cmp: lt);
+}
+group next_wrap {
+    pickup(at: 0, item: sel, count: 0, override: true);
+    spawn(at: 0, group: snap_ring);
+}
+group prev_piece {
+    pickup(at: 0, item: sel, count: -1);
+    instant_count(at: 0, item: sel, target: prev_wrap, count: 0, cmp: lt);
+    instant_count(at: 0, item: sel, target: snap_ring, count: -1, cmp: gt);
+}
+group prev_wrap {
+    pickup(at: 0, item: sel, count: 31, override: true);
+    spawn(at: 0, group: snap_ring);
+}
+
+// ring jumps to the selected piece (group S0 = 161)
+group snap_ring {
+    for i in 0..32 {
+        instant_count(at: 0, item: sel, target: 161 + i, count: i, cmp: eq);
+    }
+}
+
+// ---------- move / capture the selected piece ----------
+// group numbers: L0 = 1, R0 = 33, U0 = 65, D0 = 97, H0 = 129
+group move_left {
+    for i in 0..32 {
+        instant_count(at: 0, item: sel, target: 1 + i, count: i, cmp: eq);
+    }
+    spawn(at: 0, group: snap_ring, delay: 0.1);
+}
+group move_right {
+    for i in 0..32 {
+        instant_count(at: 0, item: sel, target: 33 + i, count: i, cmp: eq);
+    }
+    spawn(at: 0, group: snap_ring, delay: 0.1);
+}
+group move_up {
+    for i in 0..32 {
+        instant_count(at: 0, item: sel, target: 65 + i, count: i, cmp: eq);
+    }
+    spawn(at: 0, group: snap_ring, delay: 0.1);
+}
+group move_down {
+    for i in 0..32 {
+        instant_count(at: 0, item: sel, target: 97 + i, count: i, cmp: eq);
+    }
+    spawn(at: 0, group: snap_ring, delay: 0.1);
+}
+group hide_piece {
+    for i in 0..32 {
+        instant_count(at: 0, item: sel, target: 129 + i, count: i, cmp: eq);
+    }
+}
+
