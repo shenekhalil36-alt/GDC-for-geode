@@ -53,7 +53,7 @@ constexpr size_t kMaxSourceBytes = 8u * 1024u * 1024u;
 constexpr size_t kMaxPersistedEditorBytes = 64u * 1024u;
 constexpr int kEditorPageSize = 100;
 constexpr size_t kMaxAlertChars = 700;
-constexpr size_t kMaxInputChars = 240;
+constexpr size_t kMaxInputChars = 4096;
 constexpr size_t kMaxLabelChars = 80;
 constexpr size_t kConvertStackBytes = 2u * 1024u * 1024u;
 constexpr int kPlaceBatchObjects = 250;
@@ -327,6 +327,32 @@ std::string joinLines(std::vector<std::string> const& lines) {
     return out;
 }
 
+bool isMarkdownFenceLine(std::string const& line) {
+    size_t i = 0;
+    while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) i++;
+    if (i + 3 > line.size() || line[i] != '`' || line[i + 1] != '`' || line[i + 2] != '`') return false;
+    i += 3;
+    while (i < line.size()) {
+        unsigned char c = static_cast<unsigned char>(line[i]);
+        if (std::isalnum(c) || line[i] == '+' || line[i] == '-' || line[i] == '_' || line[i] == '.') i++;
+        else break;
+    }
+    while (i < line.size() && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r')) i++;
+    return i == line.size();
+}
+
+// Drop a surrounding ``` / ```gdc fence so chat-copied GDC+ pastes cleanly.
+std::string stripMarkdownCodeFences(std::string source) {
+    source = normalizeNewlines(std::move(source));
+    if (source.empty()) return source;
+    auto lines = splitLines(source);
+    if (lines.empty() || !isMarkdownFenceLine(lines.front())) return source;
+    lines.erase(lines.begin());
+    while (!lines.empty() && lines.back().empty()) lines.pop_back();
+    if (!lines.empty() && isMarkdownFenceLine(lines.back())) lines.pop_back();
+    return joinLines(lines);
+}
+
 int countLines(std::string const& code) {
     if (code.empty()) return 0;
     int lines = 1;
@@ -581,11 +607,30 @@ protected:
     }
 
     void adoptCode(std::string code) {
-        m_fullCode = stripUtf8Bom(normalizeNewlines(std::move(code)));
+        m_fullCode = stripMarkdownCodeFences(stripUtf8Bom(normalizeNewlines(std::move(code))));
         m_previewOnly = false;
         m_lines = splitLines(m_fullCode);
         m_selectedLine = -1;
         m_page = 0;
+    }
+
+    std::string preparedEditorText(std::string text) const {
+        return stripMarkdownCodeFences(stripUtf8Bom(normalizeNewlines(std::move(text))));
+    }
+
+    void insertPreparedLines(std::vector<std::string> extra, bool replaceSelected) {
+        if (extra.empty()) extra.push_back("");
+        if (replaceSelected && m_selectedLine >= 0 && m_selectedLine < static_cast<int>(m_lines.size())) {
+            m_lines.erase(m_lines.begin() + m_selectedLine);
+            m_lines.insert(m_lines.begin() + m_selectedLine, extra.begin(), extra.end());
+            m_selectedLine += static_cast<int>(extra.size()) - 1;
+        } else if (!replaceSelected && m_selectedLine >= 0 && m_selectedLine < static_cast<int>(m_lines.size())) {
+            m_lines.insert(m_lines.begin() + m_selectedLine + 1, extra.begin(), extra.end());
+            m_selectedLine += static_cast<int>(extra.size());
+        } else {
+            m_lines.insert(m_lines.end(), extra.begin(), extra.end());
+            m_selectedLine = static_cast<int>(m_lines.size()) - 1;
+        }
     }
 
     // Android TextInput can still hold typed/pasted text that was never added
@@ -594,17 +639,9 @@ protected:
         if (!m_input) return;
         std::string text = m_input->getString();
         if (text.empty()) return;
-        text = stripUtf8Bom(normalizeNewlines(std::move(text)));
+        text = preparedEditorText(std::move(text));
         if (text.find('\n') != std::string::npos) {
-            auto extra = splitLines(text);
-            if (m_selectedLine >= 0 && m_selectedLine < static_cast<int>(m_lines.size())) {
-                m_lines.erase(m_lines.begin() + m_selectedLine);
-                m_lines.insert(m_lines.begin() + m_selectedLine, extra.begin(), extra.end());
-                m_selectedLine += static_cast<int>(extra.size()) - 1;
-            } else {
-                m_lines.insert(m_lines.end(), extra.begin(), extra.end());
-                m_selectedLine = static_cast<int>(m_lines.size()) - 1;
-            }
+            insertPreparedLines(splitLines(text), true);
         } else if (m_selectedLine >= 0 && m_selectedLine < static_cast<int>(m_lines.size())) {
             m_lines[m_selectedLine] = text;
         } else {
@@ -711,8 +748,10 @@ protected:
     }
 
     void onAddLine(CCObject*) {
-        std::string text = m_input ? m_input->getString() : "";
-        if (m_selectedLine >= 0 && m_selectedLine < static_cast<int>(m_lines.size())) {
+        std::string text = preparedEditorText(m_input ? m_input->getString() : "");
+        if (text.find('\n') != std::string::npos || text.find('\r') != std::string::npos) {
+            insertPreparedLines(splitLines(normalizeNewlines(text)), false);
+        } else if (m_selectedLine >= 0 && m_selectedLine < static_cast<int>(m_lines.size())) {
             m_lines.insert(m_lines.begin() + m_selectedLine + 1, text);
             m_selectedLine += 1;
         } else {
@@ -727,8 +766,11 @@ protected:
     }
 
     void onSetLine(CCObject*) {
-        std::string text = m_input ? m_input->getString() : "";
-        if (m_selectedLine >= 0 && m_selectedLine < static_cast<int>(m_lines.size())) {
+        std::string text = preparedEditorText(m_input ? m_input->getString() : "");
+        if (text.find('\n') != std::string::npos || text.find('\r') != std::string::npos) {
+            insertPreparedLines(splitLines(normalizeNewlines(text)), true);
+            setStatus(fmt::format("Updated line {}", m_selectedLine + 1));
+        } else if (m_selectedLine >= 0 && m_selectedLine < static_cast<int>(m_lines.size())) {
             m_lines[m_selectedLine] = text;
             setStatus(fmt::format("Updated line {}", m_selectedLine + 1));
         } else {
@@ -775,7 +817,7 @@ protected:
             showAlert("Code Editor", "That clipboard text is too large to load.");
             return;
         }
-        adoptCode(std::move(clip));
+        adoptCode(stripMarkdownCodeFences(normalizeNewlines(std::move(clip))));
         if (m_input) m_input->setString("");
         persistBuffer();
         setStatus(fmt::format("Pasted {} lines", countLines(currentCode())));
@@ -925,7 +967,7 @@ protected:
 
     // Builds the popup contents (Geode v6 Popup has no setup() hook, so create() calls this after init).
     bool setup() {
-        this->setTitle("GD Code+ v1.3.0");
+        this->setTitle("GD Code+ v1.3.1");
         if (!m_buttonMenu || !m_mainLayer) return false;
 
         // m_buttonMenu covers the whole popup; anchor it bottom-left so positions

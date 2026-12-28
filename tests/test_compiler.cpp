@@ -366,6 +366,38 @@ int main() {
         auto badColor = compileNoThrow("level \"x\" { bg: \"#ZZZZZZ\"; }\nblock(0, 0);\n", "invalid color");
         check(!badColor.ok, "invalid color is a compile error, not a crash: " + badColor.formattedError());
 
+        auto rgb = compileNoThrow("level \"c\" { bg: #F00; }\nblock(0, 0);\n", "#RGB color");
+        check(rgb.ok && rgb.headerString.find("1_255_2_0_3_0_") != std::string::npos,
+              "#RGB expands to #FF0000: " + rgb.formattedError());
+        auto rgba = compileNoThrow("level \"c\" { bg: #F00A; }\nblock(0, 0);\n", "#RGBA color");
+        check(rgba.ok && rgba.headerString.find("1_255_2_0_3_0_") != std::string::npos,
+              "#RGBA expands RGB and drops alpha: " + rgba.formattedError());
+        auto rrggbb = compileNoThrow("level \"c\" { bg: #112233; }\nblock(0, 0);\n", "#RRGGBB color");
+        check(rrggbb.ok && rrggbb.headerString.find("1_17_2_34_3_51_") != std::string::npos,
+              "#RRGGBB is accepted: " + rrggbb.formattedError());
+        auto rrggbbaa = compileNoThrow("level \"c\" { bg: #11223344; }\nblock(0, 0);\n", "#RRGGBBAA color");
+        check(rrggbbaa.ok && rrggbbaa.headerString.find("1_17_2_34_3_51_") != std::string::npos,
+              "#RRGGBBAA uses the first 6 RGB hex digits: " + rrggbbaa.formattedError());
+        auto hashComment = compileNoThrow("# place a block\nblock(0, 0);\n## heading\nspike(1, 0); # trailing\n", "# comment lines");
+        check(hashComment.ok && hashComment.objectCount == 2,
+              "# comment and ## heading lines compile: " + hashComment.formattedError());
+        auto loneHash = compileNoThrow("#\nblock(0, 0);\n", "lone # comment");
+        check(loneHash.ok && loneHash.objectCount == 1, "a lone # is a comment: " + loneHash.formattedError());
+        auto fenced = compileNoThrow("```gdc\nlevel \"c\" { bg: #14182E; }\nblock(0, 0);\n```\n", "markdown fence");
+        check(fenced.ok && fenced.objectCount == 1 && fenced.headerString.find("1_20_2_24_3_46_") != std::string::npos,
+              "Markdown ```gdc fences are stripped before compile: " + fenced.formattedError());
+        auto fencedPlain = compileNoThrow("```\nblock(1, 0);\n```\n", "plain markdown fence");
+        check(fencedPlain.ok && fencedPlain.objectCount == 1,
+              "plain ``` fences are stripped before compile: " + fencedPlain.formattedError());
+        auto badShort = compileNoThrow("level \"x\" { bg: #12; }\nblock(0, 0);\n", "invalid #12 color");
+        check(!badShort.ok && badShort.errorMessage.find("color") != std::string::npos,
+              "invalid hex #12 is a clean compile error: " + badShort.formattedError());
+        auto truncatedPaste = compileNoThrow(
+            std::string(235, ' ') + "level \"x\" { bg: #14182E; }\nblock(0, 0);\n",
+            "color after column 240");
+        check(truncatedPaste.ok && truncatedPaste.headerString.find("1_20_2_24_3_46_") != std::string::npos,
+              "a #RRGGBB color past column 240 still compiles: " + truncatedPaste.formattedError());
+
         std::string deep = "block(";
         deep.append(4000, '(');
         deep += "0";
