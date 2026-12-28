@@ -83,9 +83,10 @@ void logPhase(char const* phase) {
 std::mutex g_lastRunMutex;
 
 std::string lastRunLogPath() {
-    // Geode 6.2.0 Mod::getSaveDir() returns asp::fs::Path, not std::filesystem::path.
+    // Geode 6.2.0 Mod::getSaveDir() returns asp::fs::Path. Convert with
+    // Path::string(), the same way this file already converts picked paths.
     if (auto mod = Mod::get()) {
-        return geode::utils::string::pathToString(mod->getSaveDir() / "last-run.log");
+        return (mod->getSaveDir() / "last-run.log").string();
     }
     return "last-run.log";
 }
