@@ -213,9 +213,11 @@ std::string packLevelString(std::string const& raw) {
 
 void persistLocalLevels() {
     if (auto manager = LocalLevelManager::get()) {
-        manager->waitForSave(10.0);
-        manager->save(true);
-        manager->waitForSave(10.0);
+        // EditorPauseLayer::saveLevel() persists through LocalLevelManager::save().
+        // Use a synchronous save so CCLocalLevels.dat is written before the player
+        // opens or plays the converted level. waitForSave() is omitted because
+        // Geode 6.2.0 Android bindings do not list an Android address for it.
+        manager->save(false);
     }
 }
 
@@ -1004,6 +1006,7 @@ protected:
         level->m_levelType = GJLevelType::Editor;
         level->m_isEditable = true;
         level->m_levelNotDownloaded = false;
+        level->m_dontSave = false;
 #if defined(GEODE_IS_WINDOWS) || defined(GEODE_IS_ANDROID)
         level->levelWasAltered();
 #else

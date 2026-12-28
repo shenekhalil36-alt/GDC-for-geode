@@ -3,6 +3,8 @@
 // Parity: each example is compiled by the reference Python compiler (gdcplus.py) and compared byte for byte.
 #include "gdc_compiler.hpp"
 
+#include <zlib.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -40,6 +42,88 @@ static std::string pythonCompile(const std::string& file, const std::string& out
 static std::string objectsOf(const gdc::CompileResult& r) {
     auto pos = r.fullLevelString.find(';');
     return pos == std::string::npos ? "" : r.fullLevelString.substr(pos + 1);
+}
+
+static std::string gzipCompress(const std::string& raw) {
+    z_stream strm{};
+    if (deflateInit2(&strm, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) return {};
+    strm.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(raw.data()));
+    strm.avail_in = static_cast<uInt>(raw.size());
+    std::string out;
+    char buf[4096];
+    int ret = Z_OK;
+    do {
+        strm.next_out = reinterpret_cast<Bytef*>(buf);
+        strm.avail_out = sizeof(buf);
+        ret = deflate(&strm, Z_FINISH);
+        if (ret != Z_OK && ret != Z_STREAM_END) { deflateEnd(&strm); return {}; }
+        out.append(buf, sizeof(buf) - strm.avail_out);
+    } while (ret != Z_STREAM_END);
+    deflateEnd(&strm);
+    return out;
+}
+
+static std::string gzipDecompress(const std::string& gz) {
+    z_stream strm{};
+    if (inflateInit2(&strm, 15 + 32) != Z_OK) return {};
+    strm.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(gz.data()));
+    strm.avail_in = static_cast<uInt>(gz.size());
+    std::string out;
+    char buf[4096];
+    int ret = Z_OK;
+    do {
+        strm.next_out = reinterpret_cast<Bytef*>(buf);
+        strm.avail_out = sizeof(buf);
+        ret = inflate(&strm, Z_NO_FLUSH);
+        if (ret != Z_OK && ret != Z_STREAM_END) { inflateEnd(&strm); return {}; }
+        out.append(buf, sizeof(buf) - strm.avail_out);
+    } while (ret != Z_STREAM_END);
+    inflateEnd(&strm);
+    return out;
+}
+
+static std::string base64UrlEncode(const std::string& raw) {
+    static constexpr char kTable[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    std::string out;
+    int val = 0, valb = -6;
+    for (unsigned char c : raw) {
+        val = (val << 8) + c;
+        valb += 8;
+        while (valb >= 0) {
+            out.push_back(kTable[(val >> valb) & 0x3F]);
+            valb -= 6;
+        }
+    }
+    if (valb > -6) out.push_back(kTable[((val << 8) >> (valb + 8)) & 0x3F]);
+    while (out.size() % 4) out.push_back('=');
+    return out;
+}
+
+static std::string base64UrlDecode(std::string in) {
+    for (char& c : in) {
+        if (c == '-') c = '+';
+        else if (c == '_') c = '/';
+    }
+    while (in.size() % 4) in.push_back('=');
+    static constexpr int kDec[256] = {
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,62,-1,-1,-1,63,52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-1,-1,-1,
+        -1,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,-1,-1,-1,-1,-1,
+        -1,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,-1,-1,-1,-1,-1
+    };
+    std::string out;
+    int val = 0, valb = -8;
+    for (unsigned char c : in) {
+        if (c == '=') break;
+        if (c > 127 || kDec[c] == -1) return {};
+        val = (val << 6) + kDec[c];
+        valb += 6;
+        if (valb >= 0) {
+            out.push_back(char((val >> valb) & 0xFF));
+            valb -= 8;
+        }
+    }
+    return out;
 }
 
 int main() {
@@ -146,6 +230,9 @@ int main() {
         check(r.ok && r.headerString.find("1_26_2_18_3_12_") != std::string::npos, "custom bg #1A120C is written into kS38");
         check(r.ok && r.objectsString.find("1,1,2,15,3,15;") != std::string::npos, "chess-style snippet emits a block");
         check(r.ok && r.objectsString.find("1,901,2,") != std::string::npos, "chess-style snippet emits a move trigger");
+        auto packed = base64UrlEncode(gzipCompress(r.fullLevelString));
+        check(packed.rfind("H4sI", 0) == 0, "compressed local level string starts with H4sI");
+        check(gzipDecompress(base64UrlDecode(packed)) == r.fullLevelString, "gzip+url-safe-base64 round-trips the chess-style level string");
     }
     // errors carry line and column
     {

@@ -25,3 +25,11 @@ add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
 
 # Dependencies, resources and Geode linkage; produces shene.gd-code-plus.geode
 setup_geode_mod(${PROJECT_NAME})
+
+# gzip fallback used when packing local level strings
+find_library(ZLIB_LIB z)
+if (ZLIB_LIB)
+    target_link_libraries(${PROJECT_NAME} ${ZLIB_LIB})
+else()
+    target_link_libraries(${PROJECT_NAME} z)
+endif()
