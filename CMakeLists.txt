@@ -8,7 +8,7 @@ else()
 endif()
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
-project(GDCodePlus VERSION 1.2.0)
+project(GDCodePlus VERSION 1.3.0)
 
 # Mod sources. level_pack.cpp stays in the repo for the compiler tests, but the
 # mod itself never packs or unpacks a raw GD level string.
@@ -28,8 +28,8 @@ add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
 # Dependencies, resources and Geode linkage; produces shene.gd-code-plus.geode
 setup_geode_mod(${PROJECT_NAME})
 
-# GDC+ uses C++ exceptions for compile errors and function returns.
 # Keep unwind tables enabled on Android32 / Android64 NDK builds.
+# Compile errors and fn returns no longer throw; outer catch handlers remain.
 if (NOT GEODE_DISABLE_EXCEPTION_HANDLING)
     target_compile_options(${PROJECT_NAME} PRIVATE -fexceptions)
 endif()

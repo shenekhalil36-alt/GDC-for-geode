@@ -13,6 +13,8 @@
 #include <Geode/modify/LevelBrowserLayer.hpp>
 #include <Geode/modify/LevelEditorLayer.hpp>
 #include <Geode/binding/GJEffectManager.hpp>
+#include <Geode/binding/ColorAction.hpp>
+#include <Geode/binding/ColorActionSprite.hpp>
 #include <Geode/binding/LevelSettingsObject.hpp>
 #include <Geode/ui/BasedButtonSprite.hpp>
 #include <Geode/ui/Popup.hpp>
@@ -27,13 +29,17 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <fstream>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <pthread.h>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 using namespace geode::prelude;
@@ -72,6 +78,63 @@ constexpr char const* kStarterTemplate =
 
 void logPhase(char const* phase) {
     geode::log::info("[GD Code+] {}", phase);
+}
+
+std::mutex g_lastRunMutex;
+
+std::string lastRunLogPath() {
+    // Geode 6.2.0 Mod::getSaveDir() returns asp::fs::Path. Convert with
+    // Path::string(), the same way this file already converts picked paths.
+    if (auto mod = Mod::get()) {
+        return (mod->getSaveDir() / "last-run.log").string();
+    }
+    return "last-run.log";
+}
+
+void lastRunWrite(std::string const& line, bool truncate) {
+    std::lock_guard<std::mutex> lock(g_lastRunMutex);
+    try {
+        auto path = lastRunLogPath();
+        FILE* fp = std::fopen(path.c_str(), truncate ? "w" : "a");
+        if (!fp) return;
+        std::fputs(line.c_str(), fp);
+        std::fputc('\n', fp);
+        std::fflush(fp);
+        int fd = fileno(fp);
+        if (fd >= 0) ::fsync(fd);
+        std::fclose(fp);
+    } catch (...) {
+    }
+}
+
+void lastRunReset() {
+    lastRunWrite("tap", true);
+}
+
+void lastRunLog(std::string const& step) {
+    lastRunWrite(step, false);
+    logPhase(step.c_str());
+}
+
+std::string readLastRunLogTail(size_t maxLines) {
+    try {
+        auto path = lastRunLogPath();
+        std::ifstream in(path);
+        if (!in) return "No Place in Level log yet.";
+        std::vector<std::string> lines;
+        std::string line;
+        while (std::getline(in, line)) lines.push_back(line);
+        if (lines.empty()) return "The last-run log is empty.";
+        size_t start = lines.size() > maxLines ? lines.size() - maxLines : 0;
+        std::string out;
+        for (size_t i = start; i < lines.size(); i++) {
+            if (!out.empty()) out.push_back('\n');
+            out += lines[i];
+        }
+        return out;
+    } catch (...) {
+        return "Could not read last-run.log.";
+    }
 }
 
 std::string truncateForUi(std::string text, size_t maxChars) {
@@ -122,6 +185,19 @@ void showTaggedAlert(char const* title, std::string const& text) {
     if (safe.size() > kMaxAlertChars) safe = truncateForUi(safe, kMaxAlertChars);
     if (safe.empty()) safe = " ";
     if (auto alert = FLAlertLayer::create(title, safe.c_str(), "OK")) {
+        alert->show();
+    }
+}
+
+void showLogAlert() {
+    std::string text = readLastRunLogTail(35);
+    for (char& c : text) {
+        if (c == '<') c = '(';
+        else if (c == '>') c = ')';
+    }
+    if (text.size() > 1800) text = truncateForUi(std::move(text), 1800);
+    if (text.empty()) text = " ";
+    if (auto alert = FLAlertLayer::create("GD Code+ Log", text.c_str(), "OK")) {
         alert->show();
     }
 }
@@ -849,7 +925,7 @@ protected:
 
     // Builds the popup contents (Geode v6 Popup has no setup() hook, so create() calls this after init).
     bool setup() {
-        this->setTitle("GD Code+ v1.2.0");
+        this->setTitle("GD Code+ v1.3.0");
         if (!m_buttonMenu || !m_mainLayer) return false;
 
         // m_buttonMenu covers the whole popup; anchor it bottom-left so positions
@@ -965,8 +1041,16 @@ protected:
         convertSpr->setScale(.8f);
         auto convertBtn = CCMenuItemSpriteExtra::create(convertSpr, this, menu_selector(GDCodePlusPopup::onConvert));
         if (!convertBtn) return false;
-        convertBtn->setPosition({cx, 40.f});
+        convertBtn->setPosition({cx - 28.f, 40.f});
         m_buttonMenu->addChild(convertBtn);
+
+        auto logSpr = ButtonSprite::create("Log", "goldFont.fnt", "GJ_button_04.png", .7f);
+        if (!logSpr) return false;
+        logSpr->setScale(.55f);
+        auto logBtn = CCMenuItemSpriteExtra::create(logSpr, this, menu_selector(GDCodePlusPopup::onShowLog));
+        if (!logBtn) return false;
+        logBtn->setPosition({cx + 148.f, 40.f});
+        m_buttonMenu->addChild(logBtn);
 
         reloadLevels();
         if (!m_levels.empty()) {
@@ -1143,18 +1227,29 @@ protected:
         int groupCount = 0;
     };
 
+    void onShowLog(CCObject*) {
+        try {
+            showLogAlert();
+        } catch (...) {
+            showAlert("GD Code+", "Could not read last-run.log.");
+        }
+    }
+
     void onConvert(CCObject*) {
         if (m_placing) return;
         m_placing = true;
+        lastRunReset();
         try {
             startPlace();
         } catch (std::exception const& e) {
             m_placing = false;
             m_placeLevel = nullptr;
+            lastRunLog("done");
             showAlert("GD Code+", std::string("Place in Level failed:\n") + sanitizeAlertText(e.what()));
         } catch (...) {
             m_placing = false;
             m_placeLevel = nullptr;
+            lastRunLog("done");
             showAlert("GD Code+", "Place in Level failed with an unexpected error. The level was not changed.");
         }
     }
@@ -1197,14 +1292,17 @@ protected:
     // The worker only sees the .GDC source. Level lookup and editor placement stay on
     // the main thread, and this path never reads m_levelString.
     void startPlace() {
-        logPhase("place-start");
+        lastRunLog(std::string("source ") + (m_sourceLabel.empty() ? "GDC+ code" : truncateForUi(m_sourceLabel, 40)));
+        lastRunLog(fmt::format("code-bytes {}", m_code.size()));
         if (isBlank(m_code)) {
             m_placing = false;
+            lastRunLog("done");
             showTaggedAlert("GD Code+", "Pick a <cy>.GDC</c> file or write code in the <cg>Code Editor</c> first.");
             return;
         }
         if (m_code.size() > kMaxSourceBytes) {
             m_placing = false;
+            lastRunLog("done");
             showAlert("GD Code+", "That GDC+ source is too large to place.");
             return;
         }
@@ -1217,11 +1315,13 @@ protected:
             if (m_index >= 0 && m_index < static_cast<int>(m_levels.size())) m_placeLevel = m_levels[m_index];
             if (!m_placeLevel) {
                 m_placing = false;
+                lastRunLog("done");
                 showAlert("GD Code+", "That level could not be found. Please choose another level.");
                 refreshLevels();
                 return;
             }
         }
+        lastRunLog(m_placeNew ? "target-level New Level" : std::string("target-level ") + levelNameOf(m_placeLevel.data()));
 
         PlaceJob job;
         job.code = m_code;
@@ -1244,10 +1344,11 @@ protected:
             delete state;
             m_placing = false;
             m_placeLevel = nullptr;
+            lastRunLog("done");
             showAlert("GD Code+", "Place in Level could not start a worker thread.");
             return;
         }
-        logPhase("compile-start");
+        lastRunLog("thread-start");
     }
 
     void finishPlace(PlaceOutcome outcome) {
@@ -1256,11 +1357,15 @@ protected:
         bool created = m_placeNew;
         bool replace = m_placeReplace;
         m_placeLevel = nullptr;
+        lastRunLog("main-thread");
 
-        if (m_closed) return;
+        if (m_closed) {
+            lastRunLog("done");
+            return;
+        }
 
         if (!outcome.ok) {
-            logPhase("alert-show");
+            lastRunLog("done");
             if (outcome.compileError) {
                 showTaggedAlert(outcome.errorTitle.empty() ? "GDC+ Error" : outcome.errorTitle.c_str(), outcome.errorText);
             } else {
@@ -1268,12 +1373,12 @@ protected:
             }
             return;
         }
-        logPhase("compile-done");
 
         GJGameLevel* level = nullptr;
         if (created) {
             auto* manager = GameLevelManager::sharedState();
             if (!manager) {
+                lastRunLog("done");
                 showAlert("GD Code+", "Geometry Dash could not create a new level right now.");
                 return;
             }
@@ -1285,6 +1390,7 @@ protected:
             level = selected.data();
         }
         if (!level) {
+            lastRunLog("done");
             showAlert("GD Code+", "That level could not be found. Please choose another level.");
             refreshLevels();
             return;
@@ -1307,37 +1413,41 @@ protected:
         g_pending.triggerCount = outcome.triggerCount;
         g_pending.groupCount = outcome.groupCount;
 
-        logPhase("editor-open");
+        // Close the popup before the scene change so GDCodePlusPopup is gone
+        // and m_closed is true. Placement itself is deferred until the editor
+        // is the running scene (see GDCodePlusEditorLayer::init).
+        this->onClose(nullptr);
+        lastRunLog("popup-close");
+
         auto* director = CCDirector::sharedDirector();
         if (!director) {
             clearPending();
+            lastRunLog("done");
             showAlert("GD Code+", "Geometry Dash could not open the editor right now.");
             return;
         }
         // Geode 6.2.0 Android32/64: LevelEditorLayer::scene(GJGameLevel*, bool) is
-        // [[link(android)]]. Calling it runs LevelEditorLayer::init, which places
-        // the pending objects before this scene is shown.
+        // [[link(android)]]. Skip CCTransitionFade so LevelEditorLayer becomes
+        // the running scene immediately; placement is scheduled on the next frame.
         auto* editorScene = LevelEditorLayer::scene(level, false);
+        lastRunLog("scene-create");
         if (!editorScene) {
             clearPending();
+            lastRunLog("done");
             showAlert("GD Code+", "Geometry Dash could not open the editor right now.");
             return;
         }
-        auto* fade = CCTransitionFade::create(0.5f, editorScene);
-        if (!fade) {
-            clearPending();
-            showAlert("GD Code+", "Geometry Dash could not open the editor right now.");
-            return;
-        }
-        director->replaceScene(fade);
+        director->replaceScene(editorScene);
     }
 
     static PlaceOutcome runPlaceJob(PlaceJob const& job) {
         PlaceOutcome outcome;
         outcome.sourceName = job.sourceName;
         try {
+            lastRunLog("compile-start");
             auto compiled = gdc::compile(job.code);
             if (!compiled.ok) {
+                lastRunLog(fmt::format("compile-done err objects=0 triggers=0 groups=0"));
                 outcome.compileError = true;
                 outcome.errorTitle = "GDC+ Error";
                 outcome.errorText = fmt::format(
@@ -1359,12 +1469,16 @@ protected:
             outcome.objectCount = compiled.objectCount;
             outcome.triggerCount = compiled.triggerCount;
             outcome.groupCount = compiled.groupCount;
+            lastRunLog(fmt::format("compile-done ok objects={} triggers={} groups={}",
+                                   compiled.objectCount, compiled.triggerCount, compiled.groupCount));
             return outcome;
         } catch (std::exception const& e) {
+            lastRunLog("compile-done err objects=0 triggers=0 groups=0");
             outcome.errorTitle = "GD Code+";
             outcome.errorText = std::string("Place in Level failed:\n") + sanitizeAlertText(e.what());
             return outcome;
         } catch (...) {
+            lastRunLog("compile-done err objects=0 triggers=0 groups=0");
             outcome.errorTitle = "GD Code+";
             outcome.errorText = "Place in Level failed with an unexpected error. The level was not changed.";
             return outcome;
@@ -1396,7 +1510,8 @@ public:
 //   LevelEditorLayer::createObjectsFromString(std::string const&, bool, bool)
 //   LevelEditorLayer::updateOptions()
 //   LevelSettingsObject::m_platformerMode, m_startSpeed, m_effectManager
-//   GJEffectManager::setupFromString(std::string)
+//   GJEffectManager::getColorAction(int)
+//   ColorAction::m_fromColor, m_color, m_fromOpacity, m_blending
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -1406,6 +1521,19 @@ bool chunkHasObject(std::string const& chunk) {
         if (c != ';' && c != ' ' && c != '\t' && c != '\r' && c != '\n') return true;
     }
     return false;
+}
+
+int countObjectEntries(std::string const& objects) {
+    int n = 0;
+    for (char c : objects) if (c == ';') n++;
+    if (!objects.empty() && objects.back() != ';') n++;
+    return n;
+}
+
+int countPlaceBatches(std::string const& objects) {
+    int entries = countObjectEntries(objects);
+    if (entries <= 0) return 0;
+    return (entries + kPlaceBatchObjects - 1) / kPlaceBatchObjects;
 }
 
 bool placeObjectBatches(LevelEditorLayer* editor, std::string const& objects) {
@@ -1418,6 +1546,8 @@ bool placeObjectBatches(LevelEditorLayer* editor, std::string const& objects) {
         return editor->createObjectsFromString(chunk, true, true) != nullptr;
     };
 
+    int totalBatches = countPlaceBatches(objects);
+    int batchIndex = 0;
     size_t batchStart = 0;
     int count = 0;
     for (size_t i = 0; i < objects.size(); i++) {
@@ -1425,13 +1555,76 @@ bool placeObjectBatches(LevelEditorLayer* editor, std::string const& objects) {
         count++;
         bool last = i + 1 >= objects.size();
         if (count >= kPlaceBatchObjects || last) {
+            batchIndex++;
+            lastRunLog(fmt::format("batch {}/{}", batchIndex, totalBatches > 0 ? totalBatches : batchIndex));
             if (!placeChunk(batchStart, i + 1)) return false;
             batchStart = i + 1;
             count = 0;
         }
     }
-    if (batchStart < objects.size() && !placeChunk(batchStart, objects.size())) return false;
+    if (batchStart < objects.size()) {
+        batchIndex++;
+        lastRunLog(fmt::format("batch {}/{}", batchIndex, totalBatches > 0 ? totalBatches : batchIndex));
+        if (!placeChunk(batchStart, objects.size())) return false;
+    }
     return true;
+}
+
+// Apply GDC+ colour channels onto ColorAction objects the editor already owns.
+// GJEffectManager::setupFromString after LevelEditorLayer::init can replace
+// those ColorAction pointers. getColorAction keeps the live objects.
+void applyColorChannels(GJEffectManager* effectManager, std::string const& colors) {
+    if (!effectManager || colors.empty()) return;
+    size_t start = 0;
+    while (start < colors.size()) {
+        auto end = colors.find('|', start);
+        std::string entry = end == std::string::npos ? colors.substr(start) : colors.substr(start, end - start);
+        start = end == std::string::npos ? colors.size() : end + 1;
+        if (entry.empty()) continue;
+
+        int channelId = -1;
+        int r = 255, g = 255, b = 255;
+        float fromOpacity = 1.f;
+        bool blending = true;
+        size_t i = 0;
+        while (i < entry.size()) {
+            auto sep = entry.find('_', i);
+            if (sep == std::string::npos) break;
+            int key = parseIntPrefix(entry.substr(i, sep - i), -1);
+            auto next = entry.find('_', sep + 1);
+            std::string value = next == std::string::npos ? entry.substr(sep + 1) : entry.substr(sep + 1, next - sep - 1);
+            if (key == 1) r = parseIntPrefix(value, 255);
+            else if (key == 2) g = parseIntPrefix(value, 255);
+            else if (key == 3) b = parseIntPrefix(value, 255);
+            else if (key == 6) channelId = parseIntPrefix(value, -1);
+            else if (key == 7) fromOpacity = static_cast<float>(parseIntPrefix(value, 1));
+            else if (key == 8) blending = parseIntPrefix(value, 1) != 0;
+            if (next == std::string::npos) break;
+            i = next + 1;
+        }
+        if (channelId < 0) continue;
+        if (r < 0) r = 0; if (r > 255) r = 255;
+        if (g < 0) g = 0; if (g > 255) g = 255;
+        if (b < 0) b = 0; if (b > 255) b = 255;
+        if (fromOpacity > 1.f) fromOpacity = fromOpacity / 255.f;
+        if (fromOpacity < 0.f) fromOpacity = 0.f;
+        if (fromOpacity > 1.f) fromOpacity = 1.f;
+
+        ColorAction* action = effectManager->getColorAction(channelId);
+        if (!action) continue;
+        action->m_fromColor = ccColor3B{
+            static_cast<GLubyte>(r), static_cast<GLubyte>(g), static_cast<GLubyte>(b)};
+        action->m_color = action->m_fromColor;
+        action->m_toColor = action->m_fromColor;
+        action->m_fromOpacity = fromOpacity;
+        action->m_toOpacity = fromOpacity;
+        action->m_currentOpacity = fromOpacity;
+        action->m_blending = blending;
+        if (action->m_colorSprite) {
+            action->m_colorSprite->m_color = action->m_color;
+            action->m_colorSprite->m_opacity = fromOpacity * 255.f;
+        }
+    }
 }
 
 void applyPendingPlacement(LevelEditorLayer* editor, GJGameLevel* level) {
@@ -1450,31 +1643,39 @@ void applyPendingPlacement(LevelEditorLayer* editor, GJGameLevel* level) {
     job.level = nullptr;
     if (hold.level != nullptr && hold.level != level) {
         geode::log::info("[GD Code+] pending placement did not match the opened level");
+        lastRunLog("done");
         return;
     }
 
     try {
         if (!editor->m_objects) {
             g_placeSummary = "Geometry Dash could not place the objects in the editor.";
+            lastRunLog("done");
             geode::log::info("[GD Code+] place-done missing object list");
             return;
         }
+        lastRunLog("remove-all");
         if (job.replace && editor->m_objects->count() > 0) {
             editor->removeAllObjects();
         }
+        lastRunLog("apply-settings");
         if (editor->m_levelSettings) {
             if (job.replace) editor->m_levelSettings->m_platformerMode = job.platformer;
             else if (job.platformer) editor->m_levelSettings->m_platformerMode = true;
             if (job.replace && job.hasSpeed && job.speed >= 0 && job.speed <= 4) {
                 editor->m_levelSettings->m_startSpeed = static_cast<Speed>(job.speed);
             }
+            lastRunLog("apply-colors");
             if (job.replace && !job.colorString.empty() && editor->m_levelSettings->m_effectManager) {
-                editor->m_levelSettings->m_effectManager->setupFromString(job.colorString);
+                applyColorChannels(editor->m_levelSettings->m_effectManager, job.colorString);
             }
+        } else {
+            lastRunLog("apply-colors");
         }
         if (job.replace && job.hasSong && level) level->m_songID = job.songId;
 
         bool placed = placeObjectBatches(editor, job.objectsString);
+        lastRunLog("update-options");
         editor->updateOptions();
         if (placed) {
             g_placeSummary = fmt::format(
@@ -1483,10 +1684,12 @@ void applyPendingPlacement(LevelEditorLayer* editor, GJGameLevel* level) {
         } else {
             g_placeSummary = "Geometry Dash could not place every object. Tap Save only if the editor looks right.";
         }
+        lastRunLog("done");
         geode::log::info("[GD Code+] place-done source={} blocks={} triggers={} groups={}",
                          job.sourceName, job.objectCount, job.triggerCount, job.groupCount);
     } catch (...) {
         g_placeSummary = "GD Code+ could not place the objects in the editor.";
+        lastRunLog("done");
         geode::log::info("[GD Code+] place-done threw");
     }
 }
@@ -1497,18 +1700,21 @@ class $modify(GDCodePlusEditorLayer, LevelEditorLayer) {
     bool init(GJGameLevel* level, bool noUI) {
         if (!LevelEditorLayer::init(level, noUI)) return false;
         if (!g_pending.active) return true;
-        applyPendingPlacement(this, level);
-        if (!g_placeSummary.empty()) {
-            this->scheduleOnce(schedule_selector(GDCodePlusEditorLayer::onShowSummary), 0.05f);
-        }
+        // LevelEditorLayer does not override onEnterTransitionDidFinish in GD
+        // 2.2091. Schedule placement on the next frame so this layer is the
+        // running scene, onEnter has run, and the summary alert attaches here.
+        this->scheduleOnce(schedule_selector(GDCodePlusEditorLayer::onApplyPending), 0.05f);
         return true;
     }
 
-    void onShowSummary(float) {
-        if (g_placeSummary.empty()) return;
-        std::string text = std::move(g_placeSummary);
-        g_placeSummary.clear();
-        showAlert("GD Code+", text);
+    void onApplyPending(float) {
+        lastRunLog("editor-ready");
+        applyPendingPlacement(this, this->m_level);
+        if (!g_placeSummary.empty()) {
+            std::string text = std::move(g_placeSummary);
+            g_placeSummary.clear();
+            showAlert("GD Code+", text);
+        }
     }
 };
 
