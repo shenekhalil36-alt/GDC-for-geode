@@ -19,6 +19,8 @@
 
 #include "gdc_compiler.hpp"
 
+#include <zlib.h>
+
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -113,6 +115,110 @@ std::string normalizeNewlines(std::string source) {
 
 bool isBlank(std::string const& source) {
     return source.find_first_not_of(" \t\r\n") == std::string::npos;
+}
+
+bool looksLikeLevelString(std::string const& value) {
+    return value.find(';') != std::string::npos || value.rfind("kS", 0) == 0 || value.rfind("kA", 0) == 0;
+}
+
+// GD 2.2091 / Geode 6.2.0:
+//   compressString(data, encrypt, level, encryptionKey)
+//   decompressString(data, encrypt, encryptionKey)
+// Local editor levels are stored as gzip + URL-safe base64 with encrypt=false,
+// matching EditorPauseLayer::saveLevel() which calls compressString(..., false).
+std::string tryDecompressLevelString(std::string const& stored, bool encrypt, int key) {
+    if (stored.empty()) return {};
+    auto decoded = ZipUtils::decompressString(stored, encrypt, key);
+    return looksLikeLevelString(decoded) ? decoded : std::string{};
+}
+
+std::string gzipCompress(std::string const& raw) {
+    z_stream strm{};
+    if (deflateInit2(&strm, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
+        return {};
+    }
+    strm.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(raw.data()));
+    strm.avail_in = static_cast<uInt>(raw.size());
+    std::string out;
+    char buf[4096];
+    int ret = Z_OK;
+    do {
+        strm.next_out = reinterpret_cast<Bytef*>(buf);
+        strm.avail_out = sizeof(buf);
+        ret = deflate(&strm, Z_FINISH);
+        if (ret != Z_OK && ret != Z_STREAM_END) {
+            deflateEnd(&strm);
+            return {};
+        }
+        out.append(buf, sizeof(buf) - strm.avail_out);
+    } while (ret != Z_STREAM_END);
+    deflateEnd(&strm);
+    return out;
+}
+
+std::string gzipDecompress(std::string const& gz) {
+    if (gz.empty()) return {};
+    z_stream strm{};
+    if (inflateInit2(&strm, 15 + 32) != Z_OK) return {};
+    strm.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(gz.data()));
+    strm.avail_in = static_cast<uInt>(gz.size());
+    std::string out;
+    char buf[4096];
+    int ret = Z_OK;
+    do {
+        strm.next_out = reinterpret_cast<Bytef*>(buf);
+        strm.avail_out = sizeof(buf);
+        ret = inflate(&strm, Z_NO_FLUSH);
+        if (ret != Z_OK && ret != Z_STREAM_END) {
+            inflateEnd(&strm);
+            return {};
+        }
+        out.append(buf, sizeof(buf) - strm.avail_out);
+    } while (ret != Z_STREAM_END);
+    inflateEnd(&strm);
+    return out;
+}
+
+std::string unpackLevelString(std::string const& stored) {
+    if (stored.empty()) return {};
+    if (looksLikeLevelString(stored) && stored.find("H4sI") != 0) return stored;
+
+    if (auto decoded = tryDecompressLevelString(stored, false, 0); !decoded.empty()) return decoded;
+    if (auto decoded = tryDecompressLevelString(stored, false, 11); !decoded.empty()) return decoded;
+    if (auto decoded = tryDecompressLevelString(stored, true, 0); !decoded.empty()) return decoded;
+    if (auto decoded = tryDecompressLevelString(stored, true, 11); !decoded.empty()) return decoded;
+
+    auto inflated = gzipDecompress(ZipUtils::base64URLDecode(stored));
+    if (looksLikeLevelString(inflated)) return inflated;
+    return {};
+}
+
+std::string packLevelString(std::string const& raw) {
+    auto tryPacked = [&](std::string packed) -> std::string {
+        if (packed.empty()) return {};
+        return unpackLevelString(packed) == raw ? packed : std::string{};
+    };
+
+    // Same arguments EditorPauseLayer::saveLevel() uses on 2.2091: no XOR, default zlib level.
+    if (auto packed = tryPacked(ZipUtils::compressString(raw, false, -1, 0)); !packed.empty()) return packed;
+    if (auto packed = tryPacked(ZipUtils::compressString(raw, false, 9, 0)); !packed.empty()) return packed;
+    if (auto packed = tryPacked(ZipUtils::compressString(raw, false, 6, 0)); !packed.empty()) return packed;
+
+    auto gz = gzipCompress(raw);
+    if (!gz.empty()) {
+        if (auto packed = tryPacked(ZipUtils::base64URLEncode(gz)); !packed.empty()) return packed;
+    }
+    return {};
+}
+
+void persistLocalLevels() {
+    if (auto manager = LocalLevelManager::get()) {
+        // EditorPauseLayer::saveLevel() persists through LocalLevelManager::save().
+        // Use a synchronous save so CCLocalLevels.dat is written before the player
+        // opens or plays the converted level. waitForSave() is omitted because
+        // Geode 6.2.0 Android bindings do not list an Android address for it.
+        manager->save(false);
+    }
 }
 
 std::vector<std::string> splitLines(std::string const& code) {
@@ -312,6 +418,34 @@ protected:
 
     std::string currentCode() const { return joinLines(m_lines); }
 
+    // Android TextInput can still hold typed/pasted text that was never added
+    // with + Line / Set. Keep that text instead of dropping it on Done/close.
+    void flushPendingInput() {
+        if (!m_input) return;
+        std::string text = m_input->getString();
+        if (text.empty()) return;
+        text = stripUtf8Bom(normalizeNewlines(std::move(text)));
+        if (text.find('\n') != std::string::npos) {
+            auto extra = splitLines(text);
+            if (m_selectedLine >= 0 && m_selectedLine < static_cast<int>(m_lines.size())) {
+                m_lines.erase(m_lines.begin() + m_selectedLine);
+                m_lines.insert(m_lines.begin() + m_selectedLine, extra.begin(), extra.end());
+                m_selectedLine += static_cast<int>(extra.size()) - 1;
+            } else {
+                m_lines.insert(m_lines.end(), extra.begin(), extra.end());
+                m_selectedLine = static_cast<int>(m_lines.size()) - 1;
+            }
+        } else if (m_selectedLine >= 0 && m_selectedLine < static_cast<int>(m_lines.size())) {
+            m_lines[m_selectedLine] = text;
+        } else {
+            m_lines.push_back(text);
+            m_selectedLine = static_cast<int>(m_lines.size()) - 1;
+        }
+        m_input->setString("");
+        persistBuffer();
+        refreshViewer(false);
+    }
+
     void setStatus(std::string const& text) {
         if (m_statusLabel) m_statusLabel->setString(text.c_str());
     }
@@ -445,6 +579,7 @@ protected:
     }
 
     void onCopy(CCObject*) {
+        flushPendingInput();
         std::string code = currentCode();
         if (!utils::clipboard::write(code)) {
             showAlert("Code Editor", "Could not copy the code to the clipboard.");
@@ -473,6 +608,7 @@ protected:
     }
 
     void onSaveGdc(CCObject*) {
+        flushPendingInput();
         std::string code = currentCode();
         if (isBlank(code)) {
             showAlert("Code Editor", "There is no code to save yet.");
@@ -515,6 +651,7 @@ protected:
     }
 
     void commitAndNotify() {
+        flushPendingInput();
         std::string code = currentCode();
         persistEditorCode(code);
         if (m_onSave) {
@@ -557,6 +694,7 @@ protected:
     int m_index = -1;
     GJGameLevel* m_preselect = nullptr;
     bool m_replace = true;
+    bool m_userChoseNew = false;
 
     std::string m_code;
     std::string m_sourceLabel;
@@ -668,9 +806,11 @@ protected:
         // Pre-select the level we were opened from, if any.
         auto levels = localLevels();
         if (m_preselect) {
+            bool found = false;
             for (size_t i = 0; i < levels.size(); i++) {
-                if (levels[i] == m_preselect) { m_index = static_cast<int>(i); break; }
+                if (levels[i] == m_preselect) { m_index = static_cast<int>(i); found = true; break; }
             }
+            if (!found) m_index = -1;
         } else if (!levels.empty()) {
             m_index = 0;
         }
@@ -733,7 +873,7 @@ protected:
 
     void onPrevLevel(CCObject*) { step(-1); }
     void onNextLevel(CCObject*) { step(1); }
-    void onNewLevel(CCObject*) { m_index = -1; refreshLevels(); }
+    void onNewLevel(CCObject*) { m_index = -1; m_userChoseNew = true; refreshLevels(); }
 
     void onToggleMode(CCObject*) {
         m_replace = !m_replace;
@@ -798,16 +938,23 @@ protected:
             return;
         }
 
-        // Resolve the target level.
+        // Resolve the target level. If this popup was opened from an Edit Level
+        // screen and that pointer is missing from the local list, still write
+        // into the opened level instead of silently creating a different one.
         GJGameLevel* level = nullptr;
         bool created = false;
         if (m_index < 0) {
-            level = GameLevelManager::sharedState()->createNewLevel();
-            created = true;
-            if (level && !compiled.levelName.empty()) level->m_levelName = compiled.levelName;
+            if (m_preselect && !m_userChoseNew) {
+                level = m_preselect;
+            } else {
+                level = GameLevelManager::sharedState()->createNewLevel();
+                created = true;
+                if (level && !compiled.levelName.empty()) level->m_levelName = compiled.levelName;
+            }
         } else {
             auto levels = localLevels();
             if (m_index < static_cast<int>(levels.size())) level = levels[m_index];
+            if (!level && m_preselect) level = m_preselect;
         }
         if (!level) {
             showAlert("GD Code+", "That level could not be found. Please choose another level.");
@@ -818,7 +965,7 @@ protected:
         std::string existing;
         std::string stored = level->m_levelString;
         if (!stored.empty()) {
-            existing = ZipUtils::decompressString(stored, false, 0);
+            existing = unpackLevelString(stored);
             if (existing.empty()) {
                 showAlert("GD Code+", "The chosen level's data could not be read, so nothing was changed.");
                 return;
@@ -838,19 +985,35 @@ protected:
             result += compiled.objectsString;
         }
 
-        std::string compressed = ZipUtils::compressString(result, false, -1, 0);
+        if (!looksLikeLevelString(result) || result.find(';') == std::string::npos) {
+            showAlert("GD Code+", "The converted level data was incomplete, so nothing was written.");
+            return;
+        }
+
+        std::string compressed = packLevelString(result);
         if (compressed.empty()) {
             showAlert("GD Code+", "The converted level could not be saved (compression failed).");
             return;
         }
+        std::string previous = level->m_levelString;
         level->m_levelString = compressed;
+        if (unpackLevelString(level->m_levelString) != result) {
+            level->m_levelString = previous;
+            showAlert("GD Code+", "The converted level could not be stored in a form Geometry Dash can open.");
+            return;
+        }
         level->m_objectCount = countObjects(result);
+        level->m_levelType = GJLevelType::Editor;
+        level->m_isEditable = true;
+        level->m_levelNotDownloaded = false;
+        level->m_dontSave = false;
 #if defined(GEODE_IS_WINDOWS) || defined(GEODE_IS_ANDROID)
         level->levelWasAltered();
 #else
         level->m_isVerified = false;
         level->m_isUploaded = false;
 #endif
+        persistLocalLevels();
 
         std::string target = levelNameOf(level);
         std::string sourceName = m_sourceLabel.empty() ? "GDC+ code" : m_sourceLabel;
