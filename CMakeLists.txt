@@ -8,10 +8,12 @@ else()
 endif()
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
-project(GDCodePlus VERSION 1.1.0)
+project(GDCodePlus VERSION 1.2.0)
 
-# All mod sources, including the standalone GDC+ compiler (src/gdc_compiler.cpp)
+# Mod sources. level_pack.cpp stays in the repo for the compiler tests, but the
+# mod itself never packs or unpacks a raw GD level string.
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS src/*.cpp)
+list(FILTER SOURCES EXCLUDE REGEX "level_pack\\.cpp$")
 
 add_library(${PROJECT_NAME} SHARED ${SOURCES})
 
@@ -25,14 +27,6 @@ add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
 
 # Dependencies, resources and Geode linkage; produces shene.gd-code-plus.geode
 setup_geode_mod(${PROJECT_NAME})
-
-# gzip fallback used when packing local level strings
-find_library(ZLIB_LIB z)
-if (ZLIB_LIB)
-    target_link_libraries(${PROJECT_NAME} ${ZLIB_LIB})
-else()
-    target_link_libraries(${PROJECT_NAME} z)
-endif()
 
 # GDC+ uses C++ exceptions for compile errors and function returns.
 # Keep unwind tables enabled on Android32 / Android64 NDK builds.
