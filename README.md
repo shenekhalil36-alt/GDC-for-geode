@@ -48,7 +48,7 @@ If the mod doesn't load, check Geode's installed mods list for an error message.
 2. Tap the **GD Code+** button in the top-right corner.
 3. In the GD Code+ popup:
    1. **Pick .GDC File**: opens the system file picker, filtered to `.gdc` / `.GDC` files. The file is loaded into the editor buffer right away, so you can convert immediately or open the Code Editor to tweak it.
-   2. **Code Editor**: opens the built-in GDC+ editor. You can type lines, tap a numbered line to edit it, **Paste** a full program from the clipboard, **Copy**, load a **Template**, **Clear**, then **Save & Close**. No external `.GDC` file is required.
+   2. **Code Editor**: opens the built-in GDC+ editor. You can type lines, tap a numbered line to edit it, **Paste** a full program from the clipboard, **Copy**, load a **Template**, **Clear**, **Save .GDC** to export the editor contents to a `.GDC` file, then **Done**. No external `.GDC` file is required.
    3. **Choose a level**: use the ◀ ▶ arrows to step through your local created levels. The list also includes **+ New Level**, which creates a fresh level. If you opened the popup from a level's Edit screen, that level is already selected.
    4. **Mode**: tap the mode button to switch between
       - **Replace Level**: the level becomes the compiled GDC+ level, including the GDC+ header (background/ground colours, speed, song).
@@ -60,6 +60,7 @@ Notes:
 - A new level always receives the full compiled GDC+ level, including its header.
 - GDC+ group names are numbered from 1. In **Append** mode those group IDs can overlap groups already used in the level. Use **Replace**, or give the existing objects different group IDs, if that matters.
 - Save your `.GDC` files somewhere the file picker can reach, such as Downloads. You can also skip files entirely and write or paste GDC+ in the **Code Editor**.
+- In the Code Editor, tap **Save .GDC** to write the current code to a `.GDC` file. If the editor is empty, the mod asks you to add code first. The save picker suggests `my_level.GDC` and filters for `.gdc` / `.GDC`. After a successful save, the editor stays open so you can keep editing or convert the same code.
 - Code from the editor is remembered the next time you open GD Code+.
 - Android (64-bit & 32-bit) is supported.
 
@@ -102,7 +103,7 @@ The tests compile the four examples from the GDC+ project (`/workspace/gdc-plus/
 
 - `mod.json`, `CMakeLists.txt`: Geode mod metadata and build setup
 - `src/gdc_compiler.hpp`, `src/gdc_compiler.cpp`: the GDC+ compiler
-- `src/main.cpp`: the buttons, the GD Code+ popup, the built-in Code Editor, and writing the compiled level
+- `src/main.cpp`: the buttons, the GD Code+ popup, the built-in Code Editor (including **Save .GDC**), and writing the compiled level
 - `tests/`: compiler tests
 - `.github/workflows/build.yml`: GitHub Actions build
 - `shene.gd-code-plus.geode`: prebuilt Android package

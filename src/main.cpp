@@ -20,6 +20,7 @@
 #include "gdc_compiler.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -152,6 +153,37 @@ std::string editorStatusLabel(std::string const& code) {
     return fmt::format("Editor: {} line{}", n, n == 1 ? "" : "s");
 }
 
+// Geode 6.2.0 on Android asks the launcher to create a document, then the
+// launcher usually resolves the SAF URI to a real filesystem path. Some
+// devices / launcher builds can still hand back a content:// or other URI.
+// Mutating those strings (for example appending ".GDC") would break the URI,
+// so extension fixes are applied only to ordinary filesystem paths.
+bool looksLikeUriPath(std::string const& path) {
+    if (path.rfind("content:", 0) == 0) return true;
+    if (path.rfind("file:", 0) == 0) return true;
+    return path.find("://") != std::string::npos;
+}
+
+std::string fileNameOfPath(std::string const& path) {
+    auto slash = path.find_last_of("/\\");
+    if (slash == std::string::npos) return path;
+    auto name = path.substr(slash + 1);
+    return name.empty() ? path : name;
+}
+
+bool hasGdcExtension(std::string const& path) {
+    auto name = fileNameOfPath(path);
+    if (name.size() < 4) return false;
+    std::string ext = name.substr(name.size() - 4);
+    for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return ext == ".gdc";
+}
+
+std::string ensureGdcExtension(std::string path) {
+    if (path.empty() || looksLikeUriPath(path) || hasGdcExtension(path)) return path;
+    return path + ".GDC";
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -163,6 +195,8 @@ protected:
     std::vector<std::string> m_lines;
     int m_selectedLine = -1;
     std::function<void(std::string)> m_onSave;
+    // Keeps the save-file picker task alive; cancelled automatically when the popup closes.
+    async::TaskHolder<file::PickResult> m_saveTask;
 
     ScrollLayer* m_scroll = nullptr;
     CCMenu* m_lineMenu = nullptr;
@@ -230,18 +264,47 @@ protected:
         m_statusLabel->setPosition({cx, 60.f});
         m_mainLayer->addChild(m_statusLabel);
 
-        auto makeTool = [&](char const* text, char const* bg, float x, SEL_MenuHandler sel) {
-            auto spr = ButtonSprite::create(text, "goldFont.fnt", bg, .7f);
-            spr->setScale(.58f);
-            auto btn = CCMenuItemSpriteExtra::create(spr, this, sel);
-            btn->setPosition({x, 30.f});
-            m_buttonMenu->addChild(btn);
+        // Six toolbar buttons have to fit the 460-wide popup on Android, so
+        // "Save & Close" is shortened to "Done" and the row is spaced from the
+        // measured button widths instead of fixed offsets.
+        struct ToolBtn {
+            CCMenuItemSpriteExtra* btn = nullptr;
+            float width = 0.f;
         };
-        makeTool("Paste", "GJ_button_04.png", cx - 168.f, menu_selector(GDCodeEditorPopup::onPaste));
-        makeTool("Copy", "GJ_button_04.png", cx - 100.f, menu_selector(GDCodeEditorPopup::onCopy));
-        makeTool("Template", "GJ_button_05.png", cx - 22.f, menu_selector(GDCodeEditorPopup::onTemplate));
-        makeTool("Clear", "GJ_button_06.png", cx + 58.f, menu_selector(GDCodeEditorPopup::onClear));
-        makeTool("Save & Close", "GJ_button_01.png", cx + 148.f, menu_selector(GDCodeEditorPopup::onSaveClose));
+        std::vector<ToolBtn> tools;
+        auto makeTool = [&](char const* text, char const* bg, SEL_MenuHandler sel) {
+            auto spr = ButtonSprite::create(text, "goldFont.fnt", bg, .65f);
+            spr->setScale(.48f);
+            auto btn = CCMenuItemSpriteExtra::create(spr, this, sel);
+            m_buttonMenu->addChild(btn);
+            tools.push_back({btn, spr->getScaledContentSize().width});
+        };
+        makeTool("Paste", "GJ_button_04.png", menu_selector(GDCodeEditorPopup::onPaste));
+        makeTool("Copy", "GJ_button_04.png", menu_selector(GDCodeEditorPopup::onCopy));
+        makeTool("Template", "GJ_button_05.png", menu_selector(GDCodeEditorPopup::onTemplate));
+        makeTool("Clear", "GJ_button_06.png", menu_selector(GDCodeEditorPopup::onClear));
+        makeTool("Save .GDC", "GJ_button_02.png", menu_selector(GDCodeEditorPopup::onSaveGdc));
+        makeTool("Done", "GJ_button_01.png", menu_selector(GDCodeEditorPopup::onSaveClose));
+
+        float gap = 5.f;
+        float totalW = gap * static_cast<float>(tools.size() > 0 ? tools.size() - 1 : 0);
+        for (auto const& tool : tools) totalW += tool.width;
+        float maxW = m_size.width - 16.f;
+        if (totalW > maxW && totalW > 0.f) {
+            float shrink = maxW / totalW;
+            gap *= shrink;
+            totalW = gap * static_cast<float>(tools.size() > 0 ? tools.size() - 1 : 0);
+            for (auto& tool : tools) {
+                tool.btn->setScale(tool.btn->getScale() * shrink);
+                tool.width *= shrink;
+                totalW += tool.width;
+            }
+        }
+        float x = (m_size.width - totalW) / 2.f;
+        for (auto const& tool : tools) {
+            tool.btn->setPosition({x + tool.width / 2.f, 30.f});
+            x += tool.width + gap;
+        }
 
         refreshViewer(true);
         return true;
@@ -407,6 +470,48 @@ protected:
         persistBuffer();
         setStatus("Cleared all lines");
         refreshViewer(true);
+    }
+
+    void onSaveGdc(CCObject*) {
+        std::string code = currentCode();
+        if (isBlank(code)) {
+            showAlert("Code Editor", "There is no code to save yet.");
+            return;
+        }
+        persistEditorCode(code);
+
+        file::FilePickOptions options;
+        options.defaultPath = std::string("my_level.GDC");
+        options.filters.push_back(file::FilePickOptions::Filter{
+            "GDC+ code (*.GDC)", {"*.gdc", "*.GDC"}
+        });
+        Ref<GDCodeEditorPopup> self = this;
+        m_saveTask.spawn(file::pick(file::PickMode::SaveFile, options), [self](file::PickResult result) {
+            self->onGdcSavePicked(std::move(result));
+        });
+    }
+
+    void onGdcSavePicked(file::PickResult result) {
+        if (result.isErr()) {
+            showAlert("Code Editor", "Could not open the save picker:\n" + std::string(result.unwrapErr()));
+            return;
+        }
+        auto picked = std::move(result).unwrap();
+        if (!picked) return;  // cancelled
+
+        std::string path = ensureGdcExtension(picked->string());
+        std::string code = currentCode();
+        auto write = file::writeString(path, code);
+        if (write.isErr()) {
+            showAlert("Code Editor", "Could not save the .GDC file:\n" + std::string(write.unwrapErr()));
+            return;
+        }
+
+        persistEditorCode(code);
+        auto name = fileNameOfPath(path);
+        if (looksLikeUriPath(path) || name.empty()) name = "GDC file";
+        setStatus(fmt::format("Saved {}", name));
+        showAlert("Code Editor", fmt::format("Saved the GDC+ code to <cy>{}</c>.", name));
     }
 
     void commitAndNotify() {
