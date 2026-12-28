@@ -26,8 +26,10 @@
 #include <Geode/loader/Loader.hpp>  // queueInMainThread (Geode 6.2.0)
 
 #include "gdc_compiler.hpp"
+#include "editor_text.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -45,6 +47,12 @@
 using namespace geode::prelude;
 
 namespace {
+
+using gdcedit::joinLines;
+using gdcedit::normalizeNewlines;
+using gdcedit::splitLines;
+using gdcedit::stripMarkdownCodeFences;
+using gdcedit::stripUtf8Bom;
 
 constexpr char const* kEditorCodeKey = "editor-code";
 constexpr char const* kAsciiFilter =
@@ -204,27 +212,7 @@ void showLogAlert() {
     }
 }
 
-std::string stripUtf8Bom(std::string source) {
-    if (source.size() >= 3 && static_cast<unsigned char>(source[0]) == 0xEF &&
-        static_cast<unsigned char>(source[1]) == 0xBB && static_cast<unsigned char>(source[2]) == 0xBF) {
-        source.erase(0, 3);
-    }
-    return source;
-}
 
-std::string normalizeNewlines(std::string source) {
-    std::string out;
-    out.reserve(source.size());
-    for (size_t i = 0; i < source.size(); i++) {
-        if (source[i] == '\r') {
-            if (i + 1 < source.size() && source[i + 1] == '\n') continue;
-            out.push_back('\n');
-        } else {
-            out.push_back(source[i]);
-        }
-    }
-    return out;
-}
 
 bool isBlank(std::string const& source) {
     return source.find_first_not_of(" \t\r\n") == std::string::npos;
@@ -304,56 +292,9 @@ void clearPending() {
     if (level) level->release();
 }
 
-std::vector<std::string> splitLines(std::string const& code) {
-    std::vector<std::string> lines;
-    if (code.empty()) return lines;
-    std::string current;
-    for (char c : code) {
-        if (c == '\n') {
-            lines.push_back(current);
-            current.clear();
-        } else if (c != '\r') {
-            current.push_back(c);
-        }
-    }
-    if (!current.empty() || lines.empty()) lines.push_back(current);
-    return lines;
-}
 
-std::string joinLines(std::vector<std::string> const& lines) {
-    std::string out;
-    for (size_t i = 0; i < lines.size(); i++) {
-        if (i) out.push_back('\n');
-        out += lines[i];
-    }
-    return out;
-}
 
-bool isMarkdownFenceLine(std::string const& line) {
-    size_t i = 0;
-    while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) i++;
-    if (i + 3 > line.size() || line[i] != '`' || line[i + 1] != '`' || line[i + 2] != '`') return false;
-    i += 3;
-    while (i < line.size()) {
-        unsigned char c = static_cast<unsigned char>(line[i]);
-        if (std::isalnum(c) || line[i] == '+' || line[i] == '-' || line[i] == '_' || line[i] == '.') i++;
-        else break;
-    }
-    while (i < line.size() && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r')) i++;
-    return i == line.size();
-}
 
-// Drop a surrounding ``` / ```gdc fence so chat-copied GDC+ pastes cleanly.
-std::string stripMarkdownCodeFences(std::string source) {
-    source = normalizeNewlines(std::move(source));
-    if (source.empty()) return source;
-    auto lines = splitLines(source);
-    if (lines.empty() || !isMarkdownFenceLine(lines.front())) return source;
-    lines.erase(lines.begin());
-    while (!lines.empty() && lines.back().empty()) lines.pop_back();
-    if (!lines.empty() && isMarkdownFenceLine(lines.back())) lines.pop_back();
-    return joinLines(lines);
-}
 
 int countLines(std::string const& code) {
     if (code.empty()) return 0;
@@ -515,7 +456,7 @@ protected:
         delBtn->setPosition({cx + 214.f, 86.f});
         m_buttonMenu->addChild(delBtn);
 
-        m_statusLabel = CCLabelBMFont::create("Tap a line to edit it", "chatFont.fnt");
+        m_statusLabel = CCLabelBMFont::create("Whole program? Use the Paste button, not the text box", "chatFont.fnt");
         if (!m_statusLabel) return false;
         m_statusLabel->setScale(.55f);
         m_statusLabel->setPosition({cx, 60.f});
@@ -637,10 +578,26 @@ protected:
 
     // Android TextInput can still hold typed/pasted text that was never added
     // with + Line / Set. Keep that text instead of dropping it on Done/close.
+    // The Android text box is one line and holds kMaxInputChars characters.
+    // Pasting a whole program there drops its line breaks, so warn instead of
+    // silently keeping a program that a // comment has swallowed.
+    void warnIfTextBoxMangled(std::string const& raw) {
+        if (raw.size() >= kMaxInputChars) {
+            showTaggedAlert("Code Editor",
+                "The text box only holds one line of up to 4096 characters, so that text was cut off.\n\n"
+                "To load a whole program, tap <cg>Clear</c> and then the <cy>Paste</c> button, or use <cy>Pick .GDC File</c>.");
+        } else if (gdcedit::commentSwallowsCode(raw)) {
+            showTaggedAlert("Code Editor",
+                "The text box dropped the line breaks, so a <cr>//</c> comment now hides the rest of the code.\n\n"
+                "Tap <cg>Clear</c> and then the <cy>Paste</c> button, or use <cy>Pick .GDC File</c>.");
+        }
+    }
+
     void flushPendingInput() {
         if (!m_input) return;
         std::string text = m_input->getString();
         if (text.empty()) return;
+        warnIfTextBoxMangled(text);
         text = preparedEditorText(std::move(text));
         if (text.find('\n') != std::string::npos) {
             insertPreparedLines(splitLines(text), true);
@@ -750,7 +707,9 @@ protected:
     }
 
     void onAddLine(CCObject*) {
-        std::string text = preparedEditorText(m_input ? m_input->getString() : "");
+        std::string raw = m_input ? m_input->getString() : std::string();
+        warnIfTextBoxMangled(raw);
+        std::string text = preparedEditorText(std::move(raw));
         if (text.find('\n') != std::string::npos || text.find('\r') != std::string::npos) {
             insertPreparedLines(splitLines(normalizeNewlines(text)), false);
         } else if (m_selectedLine >= 0 && m_selectedLine < static_cast<int>(m_lines.size())) {
@@ -768,7 +727,9 @@ protected:
     }
 
     void onSetLine(CCObject*) {
-        std::string text = preparedEditorText(m_input ? m_input->getString() : "");
+        std::string raw = m_input ? m_input->getString() : std::string();
+        warnIfTextBoxMangled(raw);
+        std::string text = preparedEditorText(std::move(raw));
         if (text.find('\n') != std::string::npos || text.find('\r') != std::string::npos) {
             insertPreparedLines(splitLines(normalizeNewlines(text)), true);
             setStatus(fmt::format("Updated line {}", m_selectedLine + 1));
@@ -824,6 +785,11 @@ protected:
         persistBuffer();
         setStatus(fmt::format("Pasted {} lines", countLines(currentCode())));
         refreshViewer(true);
+        if (gdcedit::commentSwallowsCode(currentCode())) {
+            showTaggedAlert("Code Editor",
+                "The clipboard text has no line breaks, so a <cr>//</c> comment hides the rest of the code.\n\n"
+                "Copy the code again with its line breaks, or save it as a .GDC file and use <cy>Pick .GDC File</c>.");
+        }
     }
 
     void onCopy(CCObject*) {
@@ -969,7 +935,7 @@ protected:
 
     // Builds the popup contents (Geode v6 Popup has no setup() hook, so create() calls this after init).
     bool setup() {
-        this->setTitle("GD Code+ v1.4.0");
+        this->setTitle("GD Code+ v1.4.1");
         if (!m_buttonMenu || !m_mainLayer) return false;
 
         // m_buttonMenu covers the whole popup; anchor it bottom-left so positions
@@ -1500,6 +1466,19 @@ protected:
                 return outcome;
             }
 
+            // v1.4.1: never "place" an empty program. A pasted program whose line
+            // breaks were dropped compiles to 0 objects (the first // comment
+            // swallows everything) and used to apply only the default colours.
+            auto blocked = gdcedit::placeBlockReason(job.code, compiled);
+            if (!blocked.empty()) {
+                lastRunLog(fmt::format("compile-done blocked objects={} triggers={}",
+                                       compiled.objectCount, compiled.triggerCount));
+                outcome.compileError = true;
+                outcome.errorTitle = "GDC+ Error";
+                outcome.errorText = "<cr>" + sanitizeAlertText(blocked) + "</c>";
+                return outcome;
+            }
+
             auto header = parseHeaderSettings(compiled.headerString);
             outcome.ok = true;
             outcome.objectsString = std::move(compiled.objectsString);
@@ -1560,60 +1539,28 @@ public:
 
 namespace {
 
-bool chunkHasObject(std::string const& chunk) {
-    for (char c : chunk) {
-        if (c != ';' && c != ' ' && c != '\t' && c != '\r' && c != '\n') return true;
-    }
-    return false;
-}
+// v1.4.1: placement runs a few batches per frame (see onPlaceStep) instead
+// of all ~360 batches of a 90k-object program inside one frame, and it never
+// stops at the first batch Geometry Dash rejects.
+struct ActivePlacement {
+    bool active = false;
+    LevelEditorLayer* editor = nullptr;
+    PendingPlacement job;
+    std::vector<std::pair<size_t, size_t>> batches;
+    size_t next = 0;
+    int expected = 0;
+    int created = 0;
+    int rejectedBatches = 0;
+    int firstRejected = -1;
+    std::string firstError;
+    Ref<CCLabelBMFont> label;
+};
 
-int countObjectEntries(std::string const& objects) {
-    int n = 0;
-    for (char c : objects) if (c == ';') n++;
-    if (!objects.empty() && objects.back() != ';') n++;
-    return n;
-}
+ActivePlacement g_active;
 
-int countPlaceBatches(std::string const& objects) {
-    int entries = countObjectEntries(objects);
-    if (entries <= 0) return 0;
-    return (entries + kPlaceBatchObjects - 1) / kPlaceBatchObjects;
-}
-
-bool placeObjectBatches(LevelEditorLayer* editor, std::string const& objects) {
-    if (!editor || objects.empty()) return true;
-    auto placeChunk = [&](size_t from, size_t to) -> bool {
-        if (to <= from) return true;
-        std::string chunk = objects.substr(from, to - from);
-        if (!chunkHasObject(chunk)) return true;
-        if (chunk.back() != ';') chunk.push_back(';');
-        return editor->createObjectsFromString(chunk, true, true) != nullptr;
-    };
-
-    int totalBatches = countPlaceBatches(objects);
-    int batchIndex = 0;
-    size_t batchStart = 0;
-    int count = 0;
-    for (size_t i = 0; i < objects.size(); i++) {
-        if (objects[i] != ';') continue;
-        count++;
-        bool last = i + 1 >= objects.size();
-        if (count >= kPlaceBatchObjects || last) {
-            batchIndex++;
-            // 100k objects is 400 batches. Skip fsync on per-batch lines so
-            // Place in Level does not stall the editor on storage flushes.
-            lastRunLog(fmt::format("batch {}/{}", batchIndex, totalBatches > 0 ? totalBatches : batchIndex), false);
-            if (!placeChunk(batchStart, i + 1)) return false;
-            batchStart = i + 1;
-            count = 0;
-        }
-    }
-    if (batchStart < objects.size()) {
-        batchIndex++;
-        lastRunLog(fmt::format("batch {}/{}", batchIndex, totalBatches > 0 ? totalBatches : batchIndex), false);
-        if (!placeChunk(batchStart, objects.size())) return false;
-    }
-    return true;
+void clearActivePlacement() {
+    if (g_active.label) g_active.label->removeFromParent();
+    g_active = {};
 }
 
 // Apply GDC+ colour channels onto ColorAction objects the editor already owns.
@@ -1673,71 +1620,162 @@ void applyColorChannels(GJEffectManager* effectManager, std::string const& color
     }
 }
 
-void applyPendingPlacement(LevelEditorLayer* editor, GJGameLevel* level) {
-    if (!g_pending.active || !editor) return;
+void applyLevelSettings(LevelEditorLayer* editor, GJGameLevel* level, PendingPlacement const& job) {
+    lastRunLog("apply-settings");
+    if (editor->m_levelSettings) {
+        if (job.replace) editor->m_levelSettings->m_platformerMode = job.platformer;
+        else if (job.platformer) editor->m_levelSettings->m_platformerMode = true;
+        if (job.replace && job.hasSpeed && job.speed >= 0 && job.speed <= 4) {
+            editor->m_levelSettings->m_startSpeed = static_cast<Speed>(job.speed);
+        }
+        if (job.replace && !job.colorString.empty() && editor->m_levelSettings->m_effectManager) {
+            lastRunLog("apply-colors");
+            applyColorChannels(editor->m_levelSettings->m_effectManager, job.colorString);
+        }
+    }
+    if (job.replace && job.hasSong && level) level->m_songID = job.songId;
+}
+
+// Starts placement. Returns false (with g_placeSummary set) if nothing can start.
+bool beginPendingPlacement(LevelEditorLayer* editor, GJGameLevel* level) {
+    if (!g_pending.active || !editor) return false;
 
     // Consume before doing any work so a re-entrant init cannot place twice.
     PendingPlacement job = std::move(g_pending);
     g_pending = {};
+    GJGameLevel* held = job.level;
+    job.level = nullptr;
     struct LevelRelease {
         GJGameLevel* level = nullptr;
         ~LevelRelease() {
             if (level) level->release();
         }
     } hold;
-    hold.level = job.level;
-    job.level = nullptr;
-    if (hold.level != nullptr && hold.level != level) {
-        geode::log::info("[GD Code+] pending placement did not match the opened level");
+    hold.level = held;
+    if (held != nullptr && held != level) {
+        lastRunLog("error: the opened editor is not the chosen level");
+        g_placeSummary = "Geometry Dash opened a different level than the one you chose, so nothing was placed.";
+        return false;
+    }
+    if (!editor->m_objects) {
+        lastRunLog("error: editor has no object list");
+        g_placeSummary = "Geometry Dash's editor was not ready, so nothing was placed. The level was not changed.";
+        return false;
+    }
+
+    clearActivePlacement();
+    g_active.job = std::move(job);
+    g_active.batches = gdcedit::splitObjectBatches(g_active.job.objectsString, kPlaceBatchObjects);
+    g_active.expected = gdcedit::countObjectEntries(g_active.job.objectsString);
+    g_active.editor = editor;
+    lastRunLog(fmt::format("place-start expected={} batches={} bytes={} existing={}",
+                           g_active.expected, g_active.batches.size(), g_active.job.objectsString.size(),
+                           editor->m_objects->count()));
+    if (g_active.expected <= 0 || g_active.batches.empty()) {
+        lastRunLog("error: compiled program has no objects");
+        g_placeSummary = "The compiled program had 0 objects, so nothing was placed. The level was not changed.";
+        clearActivePlacement();
+        return false;
+    }
+    if (g_active.job.replace && editor->m_objects->count() > 0) {
+        lastRunLog("remove-all");
+        editor->removeAllObjects();
+    }
+    g_active.active = true;
+    return true;
+}
+
+// Places batches for up to ~12 ms. Returns true when placement has finished.
+bool stepActivePlacement(LevelEditorLayer* editor) {
+    if (!g_active.active || g_active.editor != editor) return true;
+    auto t0 = std::chrono::steady_clock::now();
+    auto& a = g_active;
+    while (a.next < a.batches.size()) {
+        auto [from, to] = a.batches[a.next];
+        int index = static_cast<int>(a.next) + 1;
+        a.next++;
+        std::string chunk = a.job.objectsString.substr(from, to - from);
+        if (!chunk.empty() && chunk.back() != ';') chunk.push_back(';');
+        int want = gdcedit::countObjectEntries(chunk);
+        int got = 0;
+        std::string err;
+        try {
+            unsigned before = editor->m_objects ? editor->m_objects->count() : 0u;
+            auto arr = editor->createObjectsFromString(chunk, true, true);
+            unsigned after = editor->m_objects ? editor->m_objects->count() : 0u;
+            got = arr ? static_cast<int>(arr->count()) : 0;
+            if (got == 0 && after > before) got = static_cast<int>(after - before);
+            if (!arr) err = "createObjectsFromString returned null";
+        } catch (std::exception const& e) {
+            err = std::string("exception: ") + e.what();
+        } catch (...) {
+            err = "unknown exception";
+        }
+        a.created += got;
+        if (got <= 0) {
+            a.rejectedBatches++;
+            if (a.firstRejected < 0) {
+                a.firstRejected = index;
+                a.firstError = err.empty() ? "Geometry Dash created 0 objects" : err;
+            }
+        }
+        bool logIt = index <= 3 || got < want || index == static_cast<int>(a.batches.size()) || index % 40 == 0;
+        if (logIt) {
+            lastRunLog(fmt::format("batch {}/{} +{}/{} total={}{}", index, a.batches.size(), got, want, a.created,
+                                   err.empty() ? "" : " " + err), false);
+        }
+        auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (ms > 12.0) break;
+    }
+    if (a.label) {
+        a.label->setString(fmt::format("GD Code+: placing {} / {} objects...", a.created, a.expected).c_str());
+    }
+    return a.next >= a.batches.size();
+}
+
+void finishActivePlacement(LevelEditorLayer* editor) {
+    auto& a = g_active;
+    PendingPlacement job = std::move(a.job);
+    int created = a.created;
+    int expected = a.expected;
+    int rejected = a.rejectedBatches;
+    int firstRejected = a.firstRejected;
+    std::string firstError = a.firstError;
+    int batches = static_cast<int>(a.batches.size());
+    clearActivePlacement();
+    lastRunLog(fmt::format("place-done created={}/{} rejected-batches={} editor-objects={}", created, expected, rejected,
+                           editor->m_objects ? editor->m_objects->count() : 0u));
+    if (created <= 0) {
+        g_placeSummary = fmt::format(
+            "Geometry Dash created 0 of {} objects ({} batches, first problem: {}). "
+            "The level settings were NOT changed. Do not save. Tap Log in GD Code+ and send it.",
+            expected, batches, firstError.empty() ? "unknown" : firstError);
         lastRunLog("done");
         return;
     }
-
     try {
-        if (!editor->m_objects) {
-            g_placeSummary = "Geometry Dash could not place the objects in the editor.";
-            lastRunLog("done");
-            geode::log::info("[GD Code+] place-done missing object list");
-            return;
-        }
-        lastRunLog("remove-all");
-        if (job.replace && editor->m_objects->count() > 0) {
-            editor->removeAllObjects();
-        }
-        lastRunLog("apply-settings");
-        if (editor->m_levelSettings) {
-            if (job.replace) editor->m_levelSettings->m_platformerMode = job.platformer;
-            else if (job.platformer) editor->m_levelSettings->m_platformerMode = true;
-            if (job.replace && job.hasSpeed && job.speed >= 0 && job.speed <= 4) {
-                editor->m_levelSettings->m_startSpeed = static_cast<Speed>(job.speed);
-            }
-            lastRunLog("apply-colors");
-            if (job.replace && !job.colorString.empty() && editor->m_levelSettings->m_effectManager) {
-                applyColorChannels(editor->m_levelSettings->m_effectManager, job.colorString);
-            }
-        } else {
-            lastRunLog("apply-colors");
-        }
-        if (job.replace && job.hasSong && level) level->m_songID = job.songId;
-
-        bool placed = placeObjectBatches(editor, job.objectsString);
+        applyLevelSettings(editor, editor->m_level, job);
         lastRunLog("update-options");
         editor->updateOptions();
-        if (placed) {
-            g_placeSummary = fmt::format(
-                "Placed {} blocks and {} triggers ({} groups). Tap Save in the pause menu to keep them.",
-                job.objectCount, job.triggerCount, job.groupCount);
-        } else {
-            g_placeSummary = "Geometry Dash could not place every object. Tap Save only if the editor looks right.";
+        if (editor->m_editorUI) {
+            editor->m_editorUI->updateButtons();
+            editor->m_editorUI->updateObjectInfoLabel();
         }
-        lastRunLog("done");
-        geode::log::info("[GD Code+] place-done source={} blocks={} triggers={} groups={}",
-                         job.sourceName, job.objectCount, job.triggerCount, job.groupCount);
     } catch (...) {
-        g_placeSummary = "GD Code+ could not place the objects in the editor.";
-        lastRunLog("done");
-        geode::log::info("[GD Code+] place-done threw");
+        lastRunLog("error: applying settings threw");
     }
+    if (rejected == 0 && created >= expected) {
+        g_placeSummary = fmt::format(
+            "Placed {} blocks and {} triggers ({} groups). Tap Save in the pause menu to keep them.",
+            job.objectCount, job.triggerCount, job.groupCount);
+    } else {
+        g_placeSummary = fmt::format(
+            "Placed {} of {} objects. {} batch(es) were rejected by Geometry Dash (first: batch {}, {}). "
+            "Tap Log in GD Code+ for details.",
+            created, expected, rejected, firstRejected, firstError.empty() ? "0 objects created" : firstError);
+    }
+    lastRunLog("done");
+    geode::log::info("[GD Code+] place-done source={} created={}/{}", job.sourceName, created, expected);
 }
 
 }  // namespace
@@ -1753,14 +1791,57 @@ class $modify(GDCodePlusEditorLayer, LevelEditorLayer) {
         return true;
     }
 
-    void onApplyPending(float) {
-        lastRunLog("editor-ready");
-        applyPendingPlacement(this, this->m_level);
+    void showPlaceSummary() {
         if (!g_placeSummary.empty()) {
             std::string text = std::move(g_placeSummary);
             g_placeSummary.clear();
             showAlert("GD Code+", text);
         }
+    }
+
+    void onApplyPending(float) {
+        lastRunLog("editor-ready");
+        bool started = false;
+        try {
+            started = beginPendingPlacement(this, this->m_level);
+        } catch (std::exception const& e) {
+            lastRunLog(std::string("error: ") + e.what());
+            g_placeSummary = std::string("GD Code+ could not start placing objects:\n") + sanitizeAlertText(e.what());
+        } catch (...) {
+            lastRunLog("error: unknown exception while starting placement");
+            g_placeSummary = "GD Code+ could not start placing objects. The level was not changed.";
+        }
+        if (!started) {
+            if (g_placeSummary.empty()) g_placeSummary = "GD Code+ could not start placing objects. The level was not changed.";
+            showPlaceSummary();
+            return;
+        }
+        if (auto label = CCLabelBMFont::create("GD Code+: placing objects...", "bigFont.fnt")) {
+            auto win = CCDirector::sharedDirector()->getWinSize();
+            label->setScale(.45f);
+            label->setPosition({win.width / 2.f, win.height - 50.f});
+            if (auto scene = CCDirector::sharedDirector()->getRunningScene()) {
+                scene->addChild(label, 1000);
+                g_active.label = label;
+            }
+        }
+        this->schedule(schedule_selector(GDCodePlusEditorLayer::onPlaceStep), 0.f);
+    }
+
+    void onPlaceStep(float) {
+        bool finished = true;
+        try {
+            finished = stepActivePlacement(this);
+        } catch (std::exception const& e) {
+            lastRunLog(std::string("error: ") + e.what());
+        } catch (...) {
+            lastRunLog("error: unknown exception while placing");
+        }
+        if (!finished) return;
+        this->unschedule(schedule_selector(GDCodePlusEditorLayer::onPlaceStep));
+        if (g_active.active && g_active.editor == this) finishActivePlacement(this);
+        else clearActivePlacement();
+        showPlaceSummary();
     }
 };
 

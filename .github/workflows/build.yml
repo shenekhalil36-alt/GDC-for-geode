@@ -27,6 +27,8 @@ jobs:
           /tmp/test_compiler
           g++ -std=c++20 -O2 -Wall -Wextra -Wconversion -Werror -Isrc tests/test_android_exceptions.cpp src/gdc_compiler.cpp -pthread -o /tmp/test_android_exceptions
           /tmp/test_android_exceptions
+          g++ -std=c++20 -O2 -Wall -Wextra -Wconversion -Werror -Isrc tests/test_editor_input.cpp src/editor_text.cpp src/gdc_compiler.cpp -pthread -o /tmp/test_editor_input
+          /tmp/test_editor_input
 
       - name: ASan + UBSan compiler / packer tests
         run: |
