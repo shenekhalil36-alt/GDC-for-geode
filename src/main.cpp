@@ -16,6 +16,7 @@
 #include <Geode/utils/file.hpp>
 #include <Geode/utils/async.hpp>
 #include <Geode/utils/general.hpp>  // clipboard::read / clipboard::write (Geode 6.2.0)
+#include <Geode/loader/Loader.hpp>  // queueInMainThread (Geode 6.2.0)
 
 #include "gdc_compiler.hpp"
 #include "level_pack.hpp"
@@ -27,6 +28,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace geode::prelude;
@@ -37,6 +39,7 @@ constexpr char const* kEditorCodeKey = "editor-code";
 constexpr char const* kAsciiFilter =
     " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
 constexpr size_t kMaxSourceBytes = 8u * 1024u * 1024u;
+constexpr size_t kMaxPersistedEditorBytes = 64u * 1024u;
 constexpr int kMaxEditorPreviewLines = 200;
 constexpr size_t kMaxAlertChars = 700;
 constexpr size_t kMaxInputChars = 240;
@@ -148,11 +151,10 @@ bool looksLikeLevelString(std::string const& value) {
     return gdc::looksLikeLevelString(value);
 }
 
-// GD 2.2091 / Geode 6.2.0:
-//   compressString(data, encrypt, level, encryptionKey)
-//   decompressString(data, encrypt, encryptionKey)
-// Local editor levels are stored as gzip + URL-safe base64 with encrypt=false,
-// matching EditorPauseLayer::saveLevel() which calls compressString(..., false).
+// GD 2.2091 / Geode 6.2.0 Android32 + Android64:
+// ZipUtils::compressString / decompressString are linked from libcocos2dcpp.so.
+// Packing always uses the standalone C++ gzip + URL-safe Base64 path so Convert
+// never calls GD's closed-source compressor (level -1 has crashed on Android).
 std::string tryDecompressLevelString(std::string const& stored, bool encrypt, int key) {
     if (stored.empty()) return {};
     try {
@@ -168,17 +170,15 @@ std::string unpackLevelString(std::string const& stored) {
         if (stored.empty()) return {};
         if (looksLikeLevelString(stored) && stored.find("H4sI") != 0) return stored;
 
+        // Pure C++ zlib + Base64 first. Zero ZipUtils calls for packed H4sI strings
+        // and for already-unpacked GD level data.
+        if (auto unpacked = gdc::unpackPackedLevelString(stored); !unpacked.empty()) return unpacked;
+
+        // Existing local levels that C++ could not unpack: try GD's decompressor.
         if (auto decoded = tryDecompressLevelString(stored, false, 0); !decoded.empty()) return decoded;
         if (auto decoded = tryDecompressLevelString(stored, false, 11); !decoded.empty()) return decoded;
         if (auto decoded = tryDecompressLevelString(stored, true, 0); !decoded.empty()) return decoded;
         if (auto decoded = tryDecompressLevelString(stored, true, 11); !decoded.empty()) return decoded;
-
-        if (auto unpacked = gdc::unpackPackedLevelString(stored); !unpacked.empty()) return unpacked;
-        try {
-            auto inflated = gdc::gzipDecompress(ZipUtils::base64URLDecode(stored));
-            if (looksLikeLevelString(inflated)) return inflated;
-        } catch (...) {
-        }
         return {};
     } catch (...) {
         return {};
@@ -187,21 +187,7 @@ std::string unpackLevelString(std::string const& stored) {
 
 std::string packLevelString(std::string const& raw) {
     try {
-        auto tryPacked = [&](std::string packed) -> std::string {
-            if (packed.empty()) return {};
-            return unpackLevelString(packed) == raw ? packed : std::string{};
-        };
-
-        // Same arguments EditorPauseLayer::saveLevel() uses on 2.2091: no XOR, default zlib level.
-        try {
-            if (auto packed = tryPacked(ZipUtils::compressString(raw, false, -1, 0)); !packed.empty()) return packed;
-            if (auto packed = tryPacked(ZipUtils::compressString(raw, false, 9, 0)); !packed.empty()) return packed;
-            if (auto packed = tryPacked(ZipUtils::compressString(raw, false, 6, 0)); !packed.empty()) return packed;
-        } catch (...) {
-        }
-
-        if (auto packed = gdc::packLevelString(raw); !packed.empty()) return packed;
-        return {};
+        return gdc::packLevelString(raw);
     } catch (...) {
         return {};
     }
@@ -210,10 +196,9 @@ std::string packLevelString(std::string const& raw) {
 void persistLocalLevels() {
     try {
         if (auto manager = LocalLevelManager::get()) {
-            // EditorPauseLayer::saveLevel() persists through LocalLevelManager::save().
-            // Use a synchronous save so CCLocalLevels.dat is written before the player
-            // opens or plays the converted level. waitForSave() is omitted because
-            // Geode 6.2.0 Android bindings do not list an Android address for it.
+            // Geode 6.2.0 Android32/Android64 codegen marks GManager::save(bool) as
+            // "link" on both ABIs. LocalLevelManager inherits that method; there is
+            // no separate LocalLevelManager::save on 2.2091.
             manager->save(false);
         }
     } catch (...) {
@@ -257,6 +242,9 @@ int countLines(std::string const& code) {
 
 void persistEditorCode(std::string const& code) {
     try {
+        // saved.json is written on the main thread. Never serialize a 232 KB
+        // .GDC file (examples/chess.GDC) into Mod saved values.
+        if (code.size() > kMaxPersistedEditorBytes) return;
         if (auto mod = Mod::get()) mod->setSavedValue<std::string>(kEditorCodeKey, code);
     } catch (...) {
     }
@@ -264,7 +252,11 @@ void persistEditorCode(std::string const& code) {
 
 std::string loadEditorCode() {
     try {
-        if (auto mod = Mod::get()) return mod->getSavedValue<std::string>(kEditorCodeKey, "");
+        if (auto mod = Mod::get()) {
+            auto code = mod->getSavedValue<std::string>(kEditorCodeKey, "");
+            if (code.size() > kMaxPersistedEditorBytes) return {};
+            return code;
+        }
     } catch (...) {
     }
     return {};
@@ -724,7 +716,7 @@ protected:
         auto name = fileNameOfPath(path);
         if (looksLikeUriPath(path) || name.empty()) name = "GDC file";
         setStatus(fmt::format("Saved {}", name));
-        showAlert("Code Editor", fmt::format("Saved the GDC+ code to <cy>{}</c>.", name));
+        showAlert("Code Editor", fmt::format("Saved the GDC+ code to <cy>{}</c>.", sanitizeAlertText(name)));
     }
 
     void commitAndNotify() {
@@ -1021,7 +1013,8 @@ protected:
 
         m_file = std::filesystem::path(path);
         m_code = stripUtf8Bom(normalizeNewlines(std::move(source)));
-        persistEditorCode(m_code);
+        // Keep the picked file in memory for Convert & Export. Do not write a
+        // 232 KB chess.GDC (or any picked file) into saved.json on the main thread.
         auto name = truncateForUi(fileNameOfPath(path), 40);
         if (name.empty() || looksLikeUriPath(path)) name = "GDC file";
         int n = countLines(m_code);
@@ -1029,126 +1022,231 @@ protected:
         refreshFileLabel();
     }
 
+    struct ConvertJob {
+        std::string code;
+        std::string existing;
+        std::string sourceName;
+        bool replace = true;
+        bool created = false;
+    };
+
+    struct ConvertOutcome {
+        bool ok = false;
+        bool compileError = false;
+        std::string errorTitle;
+        std::string errorText;
+        std::string packed;
+        std::string unpacked;
+        std::string levelName;
+        int objectCount = 0;
+        int triggerCount = 0;
+        int groupCount = 0;
+        int totalObjects = 0;
+        bool replace = true;
+        bool created = false;
+        std::string sourceName;
+    };
+
     void onConvert(CCObject*) {
         if (m_converting) return;
         m_converting = true;
         try {
-            convertNow();
+            startConvert();
         } catch (std::exception const& e) {
+            m_converting = false;
             showAlert("GD Code+", std::string("Convert & Export failed:\n") + sanitizeAlertText(e.what()));
         } catch (...) {
+            m_converting = false;
             showAlert("GD Code+", "Convert & Export failed with an unexpected error. The level was not changed.");
         }
-        m_converting = false;
     }
 
-    void convertNow() {
+    // GD / Cocos objects stay on the main thread. Compile + gzip/base64 run on a
+    // worker so Android's smaller UI-thread stack and ANR watchdog are not hit.
+    void startConvert() {
         if (isBlank(m_code)) {
+            m_converting = false;
             showAlert("GD Code+", "Pick a <cy>.GDC</c> file or write code in the <cg>Code Editor</c> first.");
             return;
         }
         if (m_code.size() > kMaxSourceBytes) {
+            m_converting = false;
             showAlert("GD Code+", "That GDC+ source is too large to convert.");
             return;
         }
 
-        auto compiled = gdc::compile(m_code);
-        if (!compiled.ok) {
-            showAlert("GDC+ Error", fmt::format(
-                "<cr>{}</c>\n\nLine <cy>{}</c>, column <cy>{}</c>",
-                sanitizeAlertText(compiled.errorMessage), compiled.errorLine, compiled.errorCol));
-            return;
-        }
-
-        // Resolve the target level. Keep a Ref so the GJGameLevel cannot dangle.
         Ref<GJGameLevel> level;
         bool created = false;
         if (m_index < 0) {
+            // Geode 6.2.0 Android32/Android64: GameLevelManager::sharedState() and
+            // createNewLevel() are both linked on 2.2091.
             auto* manager = GameLevelManager::sharedState();
             if (!manager) {
+                m_converting = false;
                 showAlert("GD Code+", "Geometry Dash could not create a new level right now.");
                 return;
             }
             level = manager->createNewLevel();
             created = true;
-            if (level && !compiled.levelName.empty()) {
-                level->m_levelName = truncateForUi(compiled.levelName, kMaxLabelChars);
-            }
         } else {
             reloadLevels();
             if (m_index < static_cast<int>(m_levels.size())) level = m_levels[m_index];
         }
         if (!level) {
+            m_converting = false;
             showAlert("GD Code+", "That level could not be found. Please choose another level.");
             refreshLevels();
             return;
         }
 
-        std::string existing;
+        ConvertJob job;
+        job.code = m_code;
+        job.created = created;
+        job.replace = m_replace || created;
+        job.sourceName = m_sourceLabel.empty() ? "GDC+ code" : truncateForUi(m_sourceLabel, 40);
+
         std::string stored = level->m_levelString;
-        if (!stored.empty()) {
-            existing = unpackLevelString(stored);
-            if (existing.empty()) {
+        if (!stored.empty() && !job.replace) {
+            job.existing = unpackLevelString(stored);
+            if (job.existing.empty()) {
+                m_converting = false;
                 showAlert("GD Code+", "The chosen level's data could not be read, so nothing was changed.");
                 return;
             }
         }
 
-        bool replace = m_replace || created;
-        std::string result;
-        if (replace || existing.empty()) {
-            // Full compiled level: header (colours, speed, song) + objects.
-            result = compiled.fullLevelString;
-        } else {
-            // Keep the existing header and objects, append the compiled objects.
-            result = existing;
-            if (result.find(';') == std::string::npos) result += ';';
-            if (!result.empty() && result.back() != ';') result += ';';
-            result += compiled.objectsString;
-        }
+        Ref<GDCodePlusPopup> self = this;
+        std::thread([self, level, job]() {
+            ConvertOutcome outcome = runConvertJob(job);
+            queueInMainThread([self, level, outcome]() {
+                if (!self) return;
+                self->finishConvert(level, outcome);
+            });
+        }).detach();
+    }
 
-        if (!looksLikeLevelString(result) || result.find(';') == std::string::npos) {
-            showAlert("GD Code+", "The converted level data was incomplete, so nothing was written.");
+    static ConvertOutcome runConvertJob(ConvertJob const& job) {
+        ConvertOutcome outcome;
+        outcome.replace = job.replace;
+        outcome.created = job.created;
+        outcome.sourceName = job.sourceName;
+        try {
+            auto compiled = gdc::compile(job.code);
+            if (!compiled.ok) {
+                outcome.compileError = true;
+                outcome.errorTitle = "GDC+ Error";
+                outcome.errorText = fmt::format(
+                    "<cr>{}</c>\n\nLine <cy>{}</c>, column <cy>{}</c>",
+                    sanitizeAlertText(compiled.errorMessage), compiled.errorLine, compiled.errorCol);
+                return outcome;
+            }
+
+            std::string result;
+            if (job.replace || job.existing.empty()) {
+                result = compiled.fullLevelString;
+            } else {
+                result = job.existing;
+                if (result.find(';') == std::string::npos) result += ';';
+                if (!result.empty() && result.back() != ';') result += ';';
+                result += compiled.objectsString;
+            }
+
+            if (!looksLikeLevelString(result) || result.find(';') == std::string::npos) {
+                outcome.errorTitle = "GD Code+";
+                outcome.errorText = "The converted level data was incomplete, so nothing was written.";
+                return outcome;
+            }
+
+            std::string packed = packLevelString(result);
+            if (packed.empty()) {
+                outcome.errorTitle = "GD Code+";
+                outcome.errorText = "The converted level could not be saved (compression failed).";
+                return outcome;
+            }
+            if (gdc::unpackPackedLevelString(packed) != result) {
+                outcome.errorTitle = "GD Code+";
+                outcome.errorText = "The converted level could not be stored in a form Geometry Dash can open.";
+                return outcome;
+            }
+
+            outcome.ok = true;
+            outcome.packed = std::move(packed);
+            outcome.unpacked = std::move(result);
+            outcome.levelName = compiled.levelName;
+            outcome.objectCount = compiled.objectCount;
+            outcome.triggerCount = compiled.triggerCount;
+            outcome.groupCount = compiled.groupCount;
+            outcome.totalObjects = countObjects(outcome.unpacked);
+            return outcome;
+        } catch (std::exception const& e) {
+            outcome.errorTitle = "GD Code+";
+            outcome.errorText = std::string("Convert & Export failed:\n") + sanitizeAlertText(e.what());
+            return outcome;
+        } catch (...) {
+            outcome.errorTitle = "GD Code+";
+            outcome.errorText = "Convert & Export failed with an unexpected error. The level was not changed.";
+            return outcome;
+        }
+    }
+
+    void finishConvert(Ref<GJGameLevel> level, ConvertOutcome const& outcome) {
+        m_converting = false;
+
+        if (!outcome.ok) {
+            if (!m_closed) {
+                showAlert(outcome.errorTitle.empty() ? "GD Code+" : outcome.errorTitle.c_str(), outcome.errorText);
+            }
+            return;
+        }
+        if (!level) {
+            if (!m_closed) {
+                showAlert("GD Code+", "That level could not be found. Please choose another level.");
+                refreshLevels();
+            }
             return;
         }
 
-        std::string compressed = packLevelString(result);
-        if (compressed.empty()) {
-            showAlert("GD Code+", "The converted level could not be saved (compression failed).");
-            return;
+        if (outcome.created && !outcome.levelName.empty()) {
+            level->m_levelName = truncateForUi(outcome.levelName, kMaxLabelChars);
         }
+
         std::string previous = level->m_levelString;
-        level->m_levelString = compressed;
-        if (unpackLevelString(level->m_levelString) != result) {
+        level->m_levelString = outcome.packed;
+        if (gdc::unpackPackedLevelString(level->m_levelString) != outcome.unpacked) {
             level->m_levelString = previous;
-            showAlert("GD Code+", "The converted level could not be stored in a form Geometry Dash can open.");
+            if (!m_closed) {
+                showAlert("GD Code+", "The converted level could not be stored in a form Geometry Dash can open.");
+            }
             return;
         }
-        level->m_objectCount = countObjects(result);
+
+        level->m_objectCount = outcome.totalObjects;
         level->m_levelType = GJLevelType::Editor;
         level->m_isEditable = true;
         level->m_levelNotDownloaded = false;
         level->m_dontSave = false;
-#if defined(GEODE_IS_WINDOWS) || defined(GEODE_IS_ANDROID)
-        level->levelWasAltered();
-#else
+        // GJGameLevel::levelWasAltered() is Windows-inline only. The reconstructed
+        // body is not provided for Android, so write the flags directly.
         level->m_isVerified = false;
+        level->m_isVerifiedRaw = false;
         level->m_isUploaded = false;
-#endif
+        level->m_hasBeenModified = true;
         persistLocalLevels();
 
-        std::string target = levelNameOf(level.data());
-        std::string sourceName = m_sourceLabel.empty() ? "GDC+ code" : truncateForUi(m_sourceLabel, 40);
+        if (m_closed) return;
+
+        std::string target = sanitizeAlertText(levelNameOf(level.data()));
+        std::string sourceName = sanitizeAlertText(outcome.sourceName.empty() ? "GDC+ code" : outcome.sourceName);
         showAlert("GD Code+", fmt::format(
             "Converted <cy>{}</c> into <cg>{}</c>{}.\n\n"
             "<cg>{}</c> blocks and <cg>{}</c> triggers {} ({} groups).\n"
             "The level now has <cy>{}</c> objects.",
-            sourceName, target, created ? " (new level)" : "",
-            compiled.objectCount, compiled.triggerCount,
-            replace ? "written" : "added", compiled.groupCount,
+            sourceName, target, outcome.created ? " (new level)" : "",
+            outcome.objectCount, outcome.triggerCount,
+            outcome.replace ? "written" : "added", outcome.groupCount,
             static_cast<int>(level->m_objectCount)));
 
-        if (created) {
+        if (outcome.created) {
             reloadLevels();
             for (size_t i = 0; i < m_levels.size(); i++) {
                 if (m_levels[i].data() == level.data()) { m_index = static_cast<int>(i); break; }

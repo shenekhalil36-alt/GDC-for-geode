@@ -1,5 +1,5 @@
 // GDC+ C++ compiler tests. Build & run:
-//   g++ -std=c++20 -Isrc tests/test_compiler.cpp src/gdc_compiler.cpp src/level_pack.cpp -lz -o /tmp/test_compiler && /tmp/test_compiler
+//   g++ -std=c++20 -Isrc tests/test_compiler.cpp src/gdc_compiler.cpp src/level_pack.cpp -lz -pthread -o /tmp/test_compiler && /tmp/test_compiler
 // Parity: each example is compiled by the reference Python compiler (gdcplus.py) and compared byte for byte.
 #include "gdc_compiler.hpp"
 #include "level_pack.hpp"
@@ -9,6 +9,7 @@
 #include <exception>
 #include <fstream>
 #include <iostream>
+#include <pthread.h>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -308,6 +309,58 @@ int main() {
         auto packedTiny = gdc::packLevelString(tiny.fullLevelString);
         check(!packedTiny.empty() && gdc::unpackPackedLevelString(packedTiny) == tiny.fullLevelString,
               "tiny level gzip+base64 round-trips");
+    }
+
+    // Android32 / Android64 UI threads can have a small stack. Prove chess.GDC
+    // compile + gzip/base64 pack succeeds on a 256 KB worker stack.
+    {
+        struct StackJob {
+            std::string source;
+            bool compiled = false;
+            bool packed = false;
+            std::string error;
+        };
+        auto worker = [](void* raw) -> void* {
+            auto* job = static_cast<StackJob*>(raw);
+            try {
+                auto compiled = gdc::compile(job->source);
+                if (!compiled.ok) {
+                    job->error = compiled.formattedError();
+                    return nullptr;
+                }
+                job->compiled = compiled.totalCount() == 3166 && compiled.groupCount == 1026;
+                auto packed = gdc::packLevelString(compiled.fullLevelString);
+                job->packed = !packed.empty() && packed.rfind("H4sI", 0) == 0 &&
+                              gdc::unpackPackedLevelString(packed) == compiled.fullLevelString;
+                if (!job->compiled) job->error = "unexpected chess object/group counts";
+                else if (!job->packed) job->error = "chess pack/unpack failed";
+            } catch (std::exception const& e) {
+                job->error = e.what();
+            } catch (...) {
+                job->error = "unknown exception";
+            }
+            return nullptr;
+        };
+
+        StackJob job;
+        for (const char* path : {"examples/chess.GDC", "../examples/chess.GDC",
+                                 "/agent/repos/GDC-for-geode/examples/chess.GDC"}) {
+            std::ifstream f(path, std::ios::binary);
+            if (f) { std::stringstream ss; ss << f.rdbuf(); job.source = ss.str(); break; }
+        }
+        check(!job.source.empty(), "256KB stack test can read examples/chess.GDC");
+
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        int setStack = pthread_attr_setstacksize(&attr, 256 * 1024);
+        check(setStack == 0, "pthread_attr_setstacksize(256KB) succeeds");
+        pthread_t thread{};
+        int created = pthread_create(&thread, &attr, worker, &job);
+        pthread_attr_destroy(&attr);
+        check(created == 0, "chess compile+pack thread starts on a 256KB stack");
+        if (created == 0) pthread_join(thread, nullptr);
+        check(job.compiled, "examples/chess.GDC compiles on a 256KB stack: " + job.error);
+        check(job.packed, "examples/chess.GDC gzip+base64 packs on a 256KB stack: " + job.error);
     }
 
     std::cout << "\n" << (checks - failures) << "/" << checks << " checks passed\n";
