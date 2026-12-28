@@ -1,5 +1,6 @@
 #include "level_pack.hpp"
 
+#include <climits>
 #include <zlib.h>
 
 namespace gdc {
@@ -26,6 +27,9 @@ bool looksLikeLevelString(std::string const& value) {
 
 std::string gzipCompress(std::string const& raw) {
     if (raw.size() > kMaxUnpackedBytes) return {};
+    // zlib avail_in is uInt. On Android32 that is 32-bit, so reject sizes that
+    // would truncate instead of compressing a silently shortened buffer.
+    if (raw.size() > static_cast<size_t>(UINT_MAX)) return {};
     z_stream strm{};
     if (deflateInit2(&strm, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
         return {};
@@ -57,6 +61,7 @@ std::string gzipCompress(std::string const& raw) {
 
 std::string gzipDecompress(std::string const& gz) {
     if (gz.empty() || gz.size() > kMaxPackedBytes) return {};
+    if (gz.size() > static_cast<size_t>(UINT_MAX)) return {};
     z_stream strm{};
     if (inflateInit2(&strm, 15 + 32) != Z_OK) return {};
     strm.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(gz.data()));

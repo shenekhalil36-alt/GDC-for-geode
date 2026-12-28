@@ -16,7 +16,6 @@
 #include <Geode/utils/file.hpp>
 #include <Geode/utils/async.hpp>
 #include <Geode/utils/general.hpp>  // clipboard::read / clipboard::write (Geode 6.2.0)
-#include <Geode/loader/Loader.hpp>  // queueInMainThread (Geode 6.2.0)
 
 #include "gdc_compiler.hpp"
 #include "level_pack.hpp"
@@ -28,7 +27,6 @@
 #include <functional>
 #include <optional>
 #include <string>
-#include <thread>
 #include <vector>
 
 using namespace geode::prelude;
@@ -62,6 +60,10 @@ constexpr char const* kStarterTemplate =
     "    block(9, 2);\n"
     "}\n"
     "move(at: 4, group: glow, dy: 2, time: 1);\n";
+
+void logPhase(char const* phase) {
+    geode::log::info("[GD Code+] {}", phase);
+}
 
 std::string truncateForUi(std::string text, size_t maxChars) {
     if (text.size() <= maxChars) return text;
@@ -196,12 +198,19 @@ std::string packLevelString(std::string const& raw) {
 void persistLocalLevels() {
     try {
         if (auto manager = LocalLevelManager::get()) {
-            // Geode 6.2.0 Android32/Android64 codegen marks GManager::save(bool) as
-            // "link" on both ABIs. LocalLevelManager inherits that method; there is
-            // no separate LocalLevelManager::save on 2.2091.
-            manager->save(false);
+            // Geode 6.2.0 / GD 2.2091: GManager, LocalLevelManager, GameLevelManager
+            // and GJGameLevel are [[link(android)]] on both Android32 and Android64.
+            // LocalLevelManager inherits GManager::save(bool); there is no 0-arg
+            // LocalLevelManager::save. save(false) is the synchronous path PR #9 used
+            // successfully on this Android device. AppDelegate::trySaveGame is a
+            // full-game save and is not required to persist CCLocalLevels.dat.
+            bool saved = manager->save(false);
+            geode::log::info("[GD Code+] save-done ok={}", saved);
+        } else {
+            geode::log::info("[GD Code+] save-done missing LocalLevelManager");
         }
     } catch (...) {
+        geode::log::info("[GD Code+] save-done threw");
     }
 }
 
@@ -326,6 +335,7 @@ protected:
 
     bool setup() {
         this->setTitle("GDC+ Code Editor");
+        if (!m_buttonMenu || !m_mainLayer) return false;
 
         m_buttonMenu->setAnchorPoint({0.f, 0.f});
         m_buttonMenu->setPosition({0.f, 0.f});
@@ -333,6 +343,7 @@ protected:
         float cx = m_size.width / 2.f;
 
         auto panel = CCScale9Sprite::create("square02b_001.png");
+        if (!panel) return false;
         panel->setContentSize({kPanelW, kPanelH});
         panel->setColor({0, 0, 0});
         panel->setOpacity(150);
@@ -342,10 +353,12 @@ protected:
         float scrollW = kPanelW - 8.f;
         float scrollH = kPanelH - 8.f;
         m_scroll = ScrollLayer::create({scrollW, scrollH});
+        if (!m_scroll || !m_scroll->m_contentLayer) return false;
         m_scroll->setPosition({cx - scrollW / 2.f, 180.f - scrollH / 2.f});
         m_mainLayer->addChild(m_scroll);
 
         m_lineMenu = CCMenu::create();
+        if (!m_lineMenu) return false;
         m_lineMenu->setAnchorPoint({0.f, 0.f});
         m_lineMenu->setPosition({0.f, 0.f});
         m_scroll->m_contentLayer->addChild(m_lineMenu);
@@ -361,24 +374,31 @@ protected:
         }
 
         auto addSpr = ButtonSprite::create("+ Line", "goldFont.fnt", "GJ_button_01.png", .7f);
+        if (!addSpr) return false;
         addSpr->setScale(.55f);
         auto addBtn = CCMenuItemSpriteExtra::create(addSpr, this, menu_selector(GDCodeEditorPopup::onAddLine));
+        if (!addBtn) return false;
         addBtn->setPosition({cx + 128.f, 86.f});
         m_buttonMenu->addChild(addBtn);
 
         auto setSpr = ButtonSprite::create("Set", "goldFont.fnt", "GJ_button_02.png", .7f);
+        if (!setSpr) return false;
         setSpr->setScale(.55f);
         auto setBtn = CCMenuItemSpriteExtra::create(setSpr, this, menu_selector(GDCodeEditorPopup::onSetLine));
+        if (!setBtn) return false;
         setBtn->setPosition({cx + 176.f, 86.f});
         m_buttonMenu->addChild(setBtn);
 
         auto delSpr = ButtonSprite::create("Del", "goldFont.fnt", "GJ_button_06.png", .7f);
+        if (!delSpr) return false;
         delSpr->setScale(.55f);
         auto delBtn = CCMenuItemSpriteExtra::create(delSpr, this, menu_selector(GDCodeEditorPopup::onDeleteLine));
+        if (!delBtn) return false;
         delBtn->setPosition({cx + 214.f, 86.f});
         m_buttonMenu->addChild(delBtn);
 
         m_statusLabel = CCLabelBMFont::create("Tap a line to edit it", "chatFont.fnt");
+        if (!m_statusLabel) return false;
         m_statusLabel->setScale(.55f);
         m_statusLabel->setPosition({cx, 60.f});
         m_mainLayer->addChild(m_statusLabel);
@@ -391,19 +411,22 @@ protected:
             float width = 0.f;
         };
         std::vector<ToolBtn> tools;
-        auto makeTool = [&](char const* text, char const* bg, SEL_MenuHandler sel) {
+        auto makeTool = [&](char const* text, char const* bg, SEL_MenuHandler sel) -> bool {
             auto spr = ButtonSprite::create(text, "goldFont.fnt", bg, .65f);
+            if (!spr) return false;
             spr->setScale(.48f);
             auto btn = CCMenuItemSpriteExtra::create(spr, this, sel);
+            if (!btn) return false;
             m_buttonMenu->addChild(btn);
             tools.push_back({btn, spr->getScaledContentSize().width});
+            return true;
         };
-        makeTool("Paste", "GJ_button_04.png", menu_selector(GDCodeEditorPopup::onPaste));
-        makeTool("Copy", "GJ_button_04.png", menu_selector(GDCodeEditorPopup::onCopy));
-        makeTool("Template", "GJ_button_05.png", menu_selector(GDCodeEditorPopup::onTemplate));
-        makeTool("Clear", "GJ_button_06.png", menu_selector(GDCodeEditorPopup::onClear));
-        makeTool("Save .GDC", "GJ_button_02.png", menu_selector(GDCodeEditorPopup::onSaveGdc));
-        makeTool("Done", "GJ_button_01.png", menu_selector(GDCodeEditorPopup::onSaveClose));
+        if (!makeTool("Paste", "GJ_button_04.png", menu_selector(GDCodeEditorPopup::onPaste))) return false;
+        if (!makeTool("Copy", "GJ_button_04.png", menu_selector(GDCodeEditorPopup::onCopy))) return false;
+        if (!makeTool("Template", "GJ_button_05.png", menu_selector(GDCodeEditorPopup::onTemplate))) return false;
+        if (!makeTool("Clear", "GJ_button_06.png", menu_selector(GDCodeEditorPopup::onClear))) return false;
+        if (!makeTool("Save .GDC", "GJ_button_02.png", menu_selector(GDCodeEditorPopup::onSaveGdc))) return false;
+        if (!makeTool("Done", "GJ_button_01.png", menu_selector(GDCodeEditorPopup::onSaveClose))) return false;
 
         float gap = 5.f;
         float totalW = gap * static_cast<float>(tools.size() > 0 ? tools.size() - 1 : 0);
@@ -556,6 +579,7 @@ protected:
     }
 
     void onSelectLine(CCObject* sender) {
+        if (!sender) return;
         int index = sender->getTag();
         if (index < 0 || index >= static_cast<int>(m_lines.size())) return;
         m_selectedLine = index;
@@ -704,9 +728,11 @@ protected:
         auto picked = std::move(result).unwrap();
         if (!picked) return;  // cancelled
 
+        // Keep the Geode/asp path object for ordinary files. Only rewrite the
+        // extension on real filesystem paths; SAF / content URIs must stay intact.
         std::string path = ensureGdcExtension(picked->string());
         std::string code = currentCode();
-        auto write = file::writeString(path, code);
+        auto write = looksLikeUriPath(path) ? file::writeString(*picked, code) : file::writeString(path, code);
         if (write.isErr()) {
             showAlert("Code Editor", "Could not save the .GDC file:\n" + std::string(write.unwrapErr()));
             return;
@@ -782,6 +808,7 @@ protected:
     // Builds the popup contents (Geode v6 Popup has no setup() hook, so create() calls this after init).
     bool setup() {
         this->setTitle("GD Code+");
+        if (!m_buttonMenu || !m_mainLayer) return false;
 
         // m_buttonMenu covers the whole popup; anchor it bottom-left so positions
         // are simple popup coordinates (origin at the popup's bottom-left corner).
@@ -792,14 +819,18 @@ protected:
 
         // --- 1. Pick .GDC file / Code Editor --------------------------------
         auto pickSpr = ButtonSprite::create("Pick .GDC File", "goldFont.fnt", "GJ_button_01.png", .8f);
+        if (!pickSpr) return false;
         pickSpr->setScale(.58f);
         auto pickBtn = CCMenuItemSpriteExtra::create(pickSpr, this, menu_selector(GDCodePlusPopup::onPickFile));
+        if (!pickBtn) return false;
         pickBtn->setPosition({cx - 148.f, 196.f});
         m_buttonMenu->addChild(pickBtn);
 
         auto editorSpr = ButtonSprite::create("Code Editor", "goldFont.fnt", "GJ_button_05.png", .8f);
+        if (!editorSpr) return false;
         editorSpr->setScale(.58f);
         auto editorBtn = CCMenuItemSpriteExtra::create(editorSpr, this, menu_selector(GDCodePlusPopup::onOpenEditor));
+        if (!editorBtn) return false;
         editorBtn->setPosition({cx - 48.f, 196.f});
         m_buttonMenu->addChild(editorBtn);
 
@@ -820,20 +851,25 @@ protected:
 
         // --- 2. Choose a level ---------------------------------------------
         auto levelTitle = CCLabelBMFont::create("Level:", "goldFont.fnt");
+        if (!levelTitle) return false;
         levelTitle->setScale(.5f);
         levelTitle->setPosition({cx - 150.f, 152.f});
         m_mainLayer->addChild(levelTitle);
 
         auto prevSpr = CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png");
+        if (!prevSpr) return false;
         prevSpr->setScale(.6f);
         auto prevBtn = CCMenuItemSpriteExtra::create(prevSpr, this, menu_selector(GDCodePlusPopup::onPrevLevel));
+        if (!prevBtn) return false;
         prevBtn->setPosition({cx - 105.f, 152.f});
         m_buttonMenu->addChild(prevBtn);
 
         auto nextSpr = CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png");
+        if (!nextSpr) return false;
         nextSpr->setFlipX(true);
         nextSpr->setScale(.6f);
         auto nextBtn = CCMenuItemSpriteExtra::create(nextSpr, this, menu_selector(GDCodePlusPopup::onNextLevel));
+        if (!nextBtn) return false;
         nextBtn->setPosition({cx + 105.f, 152.f});
         m_buttonMenu->addChild(nextBtn);
 
@@ -851,20 +887,25 @@ protected:
         }
 
         auto newSpr = ButtonSprite::create("New Level", "goldFont.fnt", "GJ_button_04.png", .8f);
+        if (!newSpr) return false;
         newSpr->setScale(.6f);
         auto newBtn = CCMenuItemSpriteExtra::create(newSpr, this, menu_selector(GDCodePlusPopup::onNewLevel));
+        if (!newBtn) return false;
         newBtn->setPosition({cx + 150.f, 118.f});
         m_buttonMenu->addChild(newBtn);
 
         // --- 3. Mode ---------------------------------------------------------
         auto modeTitle = CCLabelBMFont::create("Mode:", "goldFont.fnt");
+        if (!modeTitle) return false;
         modeTitle->setScale(.5f);
         modeTitle->setPosition({cx - 150.f, 92.f});
         m_mainLayer->addChild(modeTitle);
 
         m_modeSprite = ButtonSprite::create("Replace Level", "goldFont.fnt", "GJ_button_02.png", .8f);
+        if (!m_modeSprite) return false;
         m_modeSprite->setScale(.65f);
         auto modeBtn = CCMenuItemSpriteExtra::create(m_modeSprite, this, menu_selector(GDCodePlusPopup::onToggleMode));
+        if (!modeBtn) return false;
         modeBtn->setPosition({cx - 60.f, 92.f});
         m_buttonMenu->addChild(modeBtn);
 
@@ -878,8 +919,10 @@ protected:
 
         // --- 4. Convert & Export --------------------------------------------
         auto convertSpr = ButtonSprite::create("Convert & Export", "goldFont.fnt", "GJ_button_01.png", .9f);
+        if (!convertSpr) return false;
         convertSpr->setScale(.8f);
         auto convertBtn = CCMenuItemSpriteExtra::create(convertSpr, this, menu_selector(GDCodePlusPopup::onConvert));
+        if (!convertBtn) return false;
         convertBtn->setPosition({cx, 40.f});
         m_buttonMenu->addChild(convertBtn);
 
@@ -978,6 +1021,7 @@ protected:
     }
 
     void onPickFile(CCObject*) {
+        logPhase("pick-start");
         file::FilePickOptions options;
         options.filters.push_back(file::FilePickOptions::Filter{
             "GDC+ code (*.GDC)", {"*.gdc", "*.GDC", "*.Gdc"}
@@ -998,12 +1042,16 @@ protected:
         auto picked = std::move(result).unwrap();
         if (!picked) return;  // cancelled
 
+        logPhase("pick-done");
         auto path = picked->string();
-        auto read = file::readString(path);
+        // Geode 6.2.0 file::readString takes asp::fs::PathView. Pass the picked
+        // path object so Android SAF / temp-copy paths are not rewritten.
+        auto read = file::readString(*picked);
         if (read.isErr()) {
             showAlert("GD Code+", "Could not read the file:\n" + sanitizeAlertText(std::string(read.unwrapErr())));
             return;
         }
+        logPhase("pick-read-done");
 
         std::string source = read.unwrap();
         if (source.size() > kMaxSourceBytes) {
@@ -1051,38 +1099,36 @@ protected:
         if (m_converting) return;
         m_converting = true;
         try {
-            startConvert();
+            convertNow();
         } catch (std::exception const& e) {
-            m_converting = false;
             showAlert("GD Code+", std::string("Convert & Export failed:\n") + sanitizeAlertText(e.what()));
         } catch (...) {
-            m_converting = false;
             showAlert("GD Code+", "Convert & Export failed with an unexpected error. The level was not changed.");
         }
+        m_converting = false;
     }
 
-    // GD / Cocos objects stay on the main thread. Compile + gzip/base64 run on a
-    // worker so Android's smaller UI-thread stack and ANR watchdog are not hit.
-    void startConvert() {
+    // examples/chess.GDC compiles + packs in well under 250 ms, and the 256 KB
+    // stack test already covers Android UI-thread stack size. Keep every
+    // Cocos2d / GD object on the main thread: CCObject::retain/release are not
+    // thread-safe, so Convert must not capture Ref<> into a worker.
+    void convertNow() {
+        logPhase("convert-start");
         if (isBlank(m_code)) {
-            m_converting = false;
             showAlert("GD Code+", "Pick a <cy>.GDC</c> file or write code in the <cg>Code Editor</c> first.");
             return;
         }
         if (m_code.size() > kMaxSourceBytes) {
-            m_converting = false;
             showAlert("GD Code+", "That GDC+ source is too large to convert.");
             return;
         }
 
+        logPhase("level-resolve");
         Ref<GJGameLevel> level;
         bool created = false;
         if (m_index < 0) {
-            // Geode 6.2.0 Android32/Android64: GameLevelManager::sharedState() and
-            // createNewLevel() are both linked on 2.2091.
             auto* manager = GameLevelManager::sharedState();
             if (!manager) {
-                m_converting = false;
                 showAlert("GD Code+", "Geometry Dash could not create a new level right now.");
                 return;
             }
@@ -1093,7 +1139,6 @@ protected:
             if (m_index < static_cast<int>(m_levels.size())) level = m_levels[m_index];
         }
         if (!level) {
-            m_converting = false;
             showAlert("GD Code+", "That level could not be found. Please choose another level.");
             refreshLevels();
             return;
@@ -1105,24 +1150,76 @@ protected:
         job.replace = m_replace || created;
         job.sourceName = m_sourceLabel.empty() ? "GDC+ code" : truncateForUi(m_sourceLabel, 40);
 
-        std::string stored = level->m_levelString;
-        if (!stored.empty() && !job.replace) {
-            job.existing = unpackLevelString(stored);
-            if (job.existing.empty()) {
-                m_converting = false;
-                showAlert("GD Code+", "The chosen level's data could not be read, so nothing was changed.");
-                return;
+        if (!job.replace) {
+            std::string stored = level->m_levelString;
+            if (!stored.empty()) {
+                job.existing = unpackLevelString(stored);
+                if (job.existing.empty()) {
+                    showAlert("GD Code+", "The chosen level's data could not be read, so nothing was changed.");
+                    return;
+                }
             }
         }
 
-        Ref<GDCodePlusPopup> self = this;
-        std::thread([self, level, job]() {
-            ConvertOutcome outcome = runConvertJob(job);
-            queueInMainThread([self, level, outcome]() {
-                if (!self) return;
-                self->finishConvert(level, outcome);
-            });
-        }).detach();
+        logPhase("compile-start");
+        ConvertOutcome outcome = runConvertJob(job);
+        logPhase("compile-done");
+        if (!outcome.ok) {
+            logPhase("alert-show");
+            showAlert(outcome.errorTitle.empty() ? "GD Code+" : outcome.errorTitle.c_str(), outcome.errorText);
+            return;
+        }
+        logPhase("pack-done");
+
+        if (created && !outcome.levelName.empty()) {
+            level->m_levelName = truncateForUi(outcome.levelName, kMaxLabelChars);
+        }
+
+        logPhase("level-write");
+        std::string previous = level->m_levelString;
+        level->m_levelString = outcome.packed;
+        if (gdc::unpackPackedLevelString(level->m_levelString) != outcome.unpacked) {
+            level->m_levelString = previous;
+            showAlert("GD Code+", "The converted level could not be stored in a form Geometry Dash can open.");
+            return;
+        }
+
+        level->setObjectCount(outcome.totalObjects);
+        level->m_levelType = GJLevelType::Editor;
+        level->m_isEditable = true;
+        level->m_levelNotDownloaded = false;
+        level->m_dontSave = false;
+        // GJGameLevel::levelWasAltered() is Windows-inline only. Android32/64
+        // have no reconstructed body, so write the same flags directly.
+        level->m_isVerified = false;
+        level->m_isVerifiedRaw = false;
+        level->m_isUploaded = false;
+        level->m_hasBeenModified = true;
+
+        logPhase("save-start");
+        persistLocalLevels();
+
+        if (m_closed) return;
+
+        std::string target = sanitizeAlertText(levelNameOf(level.data()));
+        std::string sourceName = sanitizeAlertText(outcome.sourceName.empty() ? "GDC+ code" : outcome.sourceName);
+        logPhase("alert-show");
+        showAlert("GD Code+", fmt::format(
+            "Converted <cy>{}</c> into <cg>{}</c>{}.\n\n"
+            "<cg>{}</c> blocks and <cg>{}</c> triggers {} ({} groups).\n"
+            "The level now has <cy>{}</c> objects.",
+            sourceName, target, created ? " (new level)" : "",
+            outcome.objectCount, outcome.triggerCount,
+            job.replace ? "written" : "added", outcome.groupCount,
+            static_cast<int>(level->m_objectCount)));
+
+        if (created) {
+            reloadLevels();
+            for (size_t i = 0; i < m_levels.size(); i++) {
+                if (m_levels[i].data() == level.data()) { m_index = static_cast<int>(i); break; }
+            }
+        }
+        refreshLevels();
     }
 
     static ConvertOutcome runConvertJob(ConvertJob const& job) {
@@ -1189,72 +1286,6 @@ protected:
         }
     }
 
-    void finishConvert(Ref<GJGameLevel> level, ConvertOutcome const& outcome) {
-        m_converting = false;
-
-        if (!outcome.ok) {
-            if (!m_closed) {
-                showAlert(outcome.errorTitle.empty() ? "GD Code+" : outcome.errorTitle.c_str(), outcome.errorText);
-            }
-            return;
-        }
-        if (!level) {
-            if (!m_closed) {
-                showAlert("GD Code+", "That level could not be found. Please choose another level.");
-                refreshLevels();
-            }
-            return;
-        }
-
-        if (outcome.created && !outcome.levelName.empty()) {
-            level->m_levelName = truncateForUi(outcome.levelName, kMaxLabelChars);
-        }
-
-        std::string previous = level->m_levelString;
-        level->m_levelString = outcome.packed;
-        if (gdc::unpackPackedLevelString(level->m_levelString) != outcome.unpacked) {
-            level->m_levelString = previous;
-            if (!m_closed) {
-                showAlert("GD Code+", "The converted level could not be stored in a form Geometry Dash can open.");
-            }
-            return;
-        }
-
-        level->m_objectCount = outcome.totalObjects;
-        level->m_levelType = GJLevelType::Editor;
-        level->m_isEditable = true;
-        level->m_levelNotDownloaded = false;
-        level->m_dontSave = false;
-        // GJGameLevel::levelWasAltered() is Windows-inline only. The reconstructed
-        // body is not provided for Android, so write the flags directly.
-        level->m_isVerified = false;
-        level->m_isVerifiedRaw = false;
-        level->m_isUploaded = false;
-        level->m_hasBeenModified = true;
-        persistLocalLevels();
-
-        if (m_closed) return;
-
-        std::string target = sanitizeAlertText(levelNameOf(level.data()));
-        std::string sourceName = sanitizeAlertText(outcome.sourceName.empty() ? "GDC+ code" : outcome.sourceName);
-        showAlert("GD Code+", fmt::format(
-            "Converted <cy>{}</c> into <cg>{}</c>{}.\n\n"
-            "<cg>{}</c> blocks and <cg>{}</c> triggers {} ({} groups).\n"
-            "The level now has <cy>{}</c> objects.",
-            sourceName, target, outcome.created ? " (new level)" : "",
-            outcome.objectCount, outcome.triggerCount,
-            outcome.replace ? "written" : "added", outcome.groupCount,
-            static_cast<int>(level->m_objectCount)));
-
-        if (outcome.created) {
-            reloadLevels();
-            for (size_t i = 0; i < m_levels.size(); i++) {
-                if (m_levels[i].data() == level.data()) { m_index = static_cast<int>(i); break; }
-            }
-        }
-        refreshLevels();
-    }
-
     void onClose(CCObject* sender) override {
         m_closed = true;
         Popup::onClose(sender);
@@ -1292,6 +1323,7 @@ CCMenuItemSpriteExtra* makeGDCodeButton(CCObject* target, SEL_MenuHandler select
     }
     if (!spr) return nullptr;
     auto btn = CCMenuItemSpriteExtra::create(spr, target, selector);
+    if (!btn) return nullptr;
     btn->setID("gd-code-plus-button"_spr);
     return btn;
 }
@@ -1307,11 +1339,14 @@ class $modify(GDCodePlusBrowserLayer, LevelBrowserLayer) {
         if (myLevels && !this->getChildByID("gd-code-plus-menu"_spr)) {
             if (auto btn = makeGDCodeButton(this, menu_selector(GDCodePlusBrowserLayer::onGDCodePlus))) {
                 auto menu = CCMenu::create();
+                if (!menu) return true;
                 menu->setID("gd-code-plus-menu"_spr);
                 menu->addChild(btn);
                 // Top-right corner. Medium circle buttons are ~40pt, so this inset
                 // keeps the + clear of My Levels page / new-level controls.
-                auto winSize = CCDirector::sharedDirector()->getWinSize();
+                auto* director = CCDirector::sharedDirector();
+                if (!director) return true;
+                auto winSize = director->getWinSize();
                 menu->setPosition({winSize.width - 28.f, winSize.height - 28.f});
                 this->addChild(menu, 10);
             }
