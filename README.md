@@ -1,5 +1,12 @@
 # GD Code+
 
+## Download
+
+Get **`shene.gd-code-plus.geode`** (v1.0.0) and install it in Geode:
+
+- [Download from this repository](https://github.com/shenekhalil36-alt/GDC-for-geode/raw/main/shene.gd-code-plus.geode)
+- [Download from the v1.0.0 release](https://github.com/shenekhalil36-alt/GDC-for-geode/releases/download/v1.0.0/shene.gd-code-plus.geode)
+
 **GD Code+** is Shene Khalil's Geode mod for Geometry Dash. It adds a **GD Code+** button to your created levels. From there you pick a `.GDC` file written in **GDC+** (Shene's coding language for GD levels and triggers), choose a level, and the mod converts the code into real Geometry Dash blocks and triggers.
 
 - Mod ID: `shene.gd-code-plus`
@@ -38,7 +45,7 @@ If the mod doesn't load, check Geode's installed mods list for an error message.
 ## Using it in Geometry Dash
 
 1. Open **Create → My Levels**, or open one of your levels so you are on its **Edit** screen.
-2. Tap the **GD Code+** button in the bottom-left corner.
+2. Tap the **GD Code+** button in the top-right corner.
 3. In the GD Code+ popup:
    1. **Pick .GDC File**: opens the system file picker, filtered to `.gdc` / `.GDC` files.
    2. **Choose a level**: use the ◀ ▶ arrows to step through your local created levels. The list also includes **+ New Level**, which creates a fresh level. If you opened the popup from a level's Edit screen, that level is already selected.
@@ -56,7 +63,7 @@ Notes:
 
 ## Ready-made Android build
 
-- `builds/shene.gd-code-plus.geode`: built with Geode SDK 6.2.0 for GD 2.2091, with both Android ABIs inside.
+- `shene.gd-code-plus.geode`: built with Geode SDK 6.2.0 for GD 2.2091, with both Android ABIs inside. Download it from the [repository file](https://github.com/shenekhalil36-alt/GDC-for-geode/raw/main/shene.gd-code-plus.geode) or the [v1.0.0 release](https://github.com/shenekhalil36-alt/GDC-for-geode/releases/download/v1.0.0/shene.gd-code-plus.geode).
 
 ## Building the .geode files yourself
 
@@ -96,4 +103,4 @@ The tests compile the four examples from the GDC+ project (`/workspace/gdc-plus/
 - `src/main.cpp`: the buttons, the GD Code+ popup, and writing the compiled level
 - `tests/`: compiler tests
 - `.github/workflows/build.yml`: GitHub Actions build
-- `builds/shene.gd-code-plus.geode`: prebuilt Android package
+- `shene.gd-code-plus.geode`: prebuilt Android package
