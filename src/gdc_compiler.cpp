@@ -2286,14 +2286,6 @@ std::string CompileResult::formattedError() const {
 CompileResult compile(const std::string& source) {
     resetError();
     try {
-        if (source.size() > 8u * 1024u * 1024u) {
-            CompileResult r;
-            r.ok = false;
-            r.errorMessage = "the GDC+ source is too large to compile";
-            r.errorLine = 1;
-            r.errorCol = 1;
-            return r;
-        }
         auto tokens = tokenize(stripMarkdownCodeFences(source));
         if (failed()) return errorResult();
         Program prog = Parser(std::move(tokens)).parse();

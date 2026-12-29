@@ -55,13 +55,12 @@ using gdcedit::stripMarkdownCodeFences;
 using gdcedit::stripUtf8Bom;
 
 constexpr char const* kEditorCodeKey = "editor-code";
+// Every printable ASCII character, plus tab and newline, so pasted multi-line
+// GDC+ is not dropped by the Code Editor text box.
 constexpr char const* kAsciiFilter =
-    " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
-constexpr size_t kMaxSourceBytes = 8u * 1024u * 1024u;
-constexpr size_t kMaxPersistedEditorBytes = 64u * 1024u;
+    "\t\n !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
 constexpr int kEditorPageSize = 100;
 constexpr size_t kMaxAlertChars = 700;
-constexpr size_t kMaxInputChars = 4096;
 constexpr size_t kMaxLabelChars = 80;
 constexpr size_t kConvertStackBytes = 2u * 1024u * 1024u;
 constexpr int kPlaceBatchObjects = 250;
@@ -308,9 +307,6 @@ int countLines(std::string const& code) {
 
 void persistEditorCode(std::string const& code) {
     try {
-        // saved.json is written on the main thread. Never serialize a 232 KB
-        // .GDC file (examples/chess.GDC) into Mod saved values.
-        if (code.size() > kMaxPersistedEditorBytes) return;
         if (auto mod = Mod::get()) mod->setSavedValue<std::string>(kEditorCodeKey, code);
     } catch (...) {
     }
@@ -319,9 +315,7 @@ void persistEditorCode(std::string const& code) {
 std::string loadEditorCode() {
     try {
         if (auto mod = Mod::get()) {
-            auto code = mod->getSavedValue<std::string>(kEditorCodeKey, "");
-            if (code.size() > kMaxPersistedEditorBytes) return {};
-            return code;
+            return mod->getSavedValue<std::string>(kEditorCodeKey, "");
         }
     } catch (...) {
     }
@@ -426,7 +420,11 @@ protected:
         if (m_input) {
             m_input->setDisplayEmojis(false);
             m_input->setFilter(kAsciiFilter);
-            m_input->setMaxCharCount(static_cast<int>(kMaxInputChars));
+            // Geode 6.2.0 TextInput::setMaxCharCount(0) means infinite length.
+            m_input->setMaxCharCount(0);
+            // Single-line mode turns pasted newlines into spaces. Multiline keeps them.
+            m_input->setMultiline(true);
+            m_input->setWrap(false);
             m_input->setPosition({cx - 58.f, 86.f});
             m_input->setEnterCallback([this](std::string const&) { this->onAddLine(nullptr); });
             m_mainLayer->addChild(m_input);
@@ -578,15 +576,9 @@ protected:
 
     // Android TextInput can still hold typed/pasted text that was never added
     // with + Line / Set. Keep that text instead of dropping it on Done/close.
-    // The Android text box is one line and holds kMaxInputChars characters.
-    // Pasting a whole program there drops its line breaks, so warn instead of
-    // silently keeping a program that a // comment has swallowed.
+    // If line breaks were lost, a // comment can hide the rest of the program.
     void warnIfTextBoxMangled(std::string const& raw) {
-        if (raw.size() >= kMaxInputChars) {
-            showTaggedAlert("Code Editor",
-                "The text box only holds one line of up to 4096 characters, so that text was cut off.\n\n"
-                "To load a whole program, tap <cg>Clear</c> and then the <cy>Paste</c> button, or use <cy>Pick .GDC File</c>.");
-        } else if (gdcedit::commentSwallowsCode(raw)) {
+        if (gdcedit::commentSwallowsCode(raw)) {
             showTaggedAlert("Code Editor",
                 "The text box dropped the line breaks, so a <cr>//</c> comment now hides the rest of the code.\n\n"
                 "Tap <cg>Clear</c> and then the <cy>Paste</c> button, or use <cy>Pick .GDC File</c>.");
@@ -633,15 +625,14 @@ protected:
         if (!m_lines.empty() && pageStart < m_lines.size()) {
             visibleLines = std::min(m_lines.size() - pageStart, static_cast<size_t>(kEditorPageSize));
         }
-        float contentH = std::max(viewH, static_cast<float>(visibleLines) * kLineH + 4.f);
-        if (m_lines.empty()) contentH = viewH;
-        m_scroll->m_contentLayer->setContentSize({viewW, contentH});
-        m_lineMenu->setContentSize({viewW, contentH});
         if (m_pageLabel) {
             m_pageLabel->setString(fmt::format("Page {} / {}  ({} lines)", m_page + 1, pageCount(), m_lines.size()).c_str());
         }
 
         if (m_lines.empty()) {
+            float contentH = viewH;
+            m_scroll->m_contentLayer->setContentSize({viewW, contentH});
+            m_lineMenu->setContentSize({viewW, contentH});
             auto hint = CCLabelBMFont::create(
                 "No code yet. Type a line below, tap Paste, or tap Template.",
                 "chatFont.fnt");
@@ -653,30 +644,62 @@ protected:
                 m_scroll->m_contentLayer->addChild(hint);
             }
         } else {
+            struct EditorRow {
+                CCScale9Sprite* row = nullptr;
+                CCLabelBMFont* label = nullptr;
+                float height = kLineH;
+                int lineIndex = 0;
+            };
+            std::vector<EditorRow> rows;
+            rows.reserve(visibleLines);
+            float contentH = 4.f;
+            float maxRowW = viewW;
             for (size_t rowIndex = 0; rowIndex < visibleLines; rowIndex++) {
                 size_t i = pageStart + rowIndex;
                 bool selected = static_cast<int>(i) == m_selectedLine;
-                auto row = CCScale9Sprite::create("square02b_001.png");
-                if (!row) continue;
-                row->setContentSize({viewW - 4.f, kLineH - 1.f});
-                row->setColor(selected ? ccColor3B{255, 210, 60} : ccColor3B{20, 24, 46});
-                row->setOpacity(selected ? 220 : 90);
+                EditorRow entry;
+                entry.lineIndex = static_cast<int>(i);
+                entry.row = CCScale9Sprite::create("square02b_001.png");
+                if (!entry.row) continue;
+                entry.row->setColor(selected ? ccColor3B{255, 210, 60} : ccColor3B{20, 24, 46});
+                entry.row->setOpacity(selected ? 220 : 90);
 
-                std::string shown = m_lines[i].empty() ? " " : truncateForUi(m_lines[i], kMaxLabelChars);
-                auto label = CCLabelBMFont::create(
+                std::string shown = m_lines[i].empty() ? " " : m_lines[i];
+                entry.label = CCLabelBMFont::create(
                     fmt::format("{}  {}", i + 1, shown).c_str(), "chatFont.fnt");
-                if (label) {
-                    label->setAnchorPoint({0.f, .5f});
-                    label->setPosition({6.f, (kLineH - 1.f) / 2.f});
-                    label->setColor(selected ? ccColor3B{40, 28, 0} : ccColor3B{255, 255, 255});
-                    label->limitLabelWidth(viewW - 18.f, .55f, .2f);
-                    row->addChild(label);
+                if (entry.label) {
+                    entry.label->setScale(.55f);
+                    entry.label->setAnchorPoint({0.f, 1.f});
+                    entry.label->setColor(selected ? ccColor3B{40, 28, 0} : ccColor3B{255, 255, 255});
+                    float wrapW = (viewW - 18.f) / .55f;
+                    if (entry.label->getContentSize().width > wrapW) {
+                        entry.label->setWidth(wrapW);
+                    }
+                    float labelH = entry.label->getContentSize().height * .55f;
+                    float labelW = entry.label->getContentSize().width * .55f;
+                    entry.height = std::max(kLineH, labelH + 3.f);
+                    maxRowW = std::max(maxRowW, labelW + 18.f);
+                    entry.row->addChild(entry.label);
                 }
-
-                auto item = CCMenuItemSpriteExtra::create(row, this, menu_selector(GDCodeEditorPopup::onSelectLine));
+                entry.row->setContentSize({std::max(viewW - 4.f, maxRowW - 4.f), entry.height - 1.f});
+                if (entry.label) {
+                    entry.label->setPosition({6.f, entry.height - 2.f});
+                }
+                contentH += entry.height;
+                rows.push_back(entry);
+            }
+            contentH = std::max(viewH, contentH);
+            m_scroll->m_contentLayer->setContentSize({maxRowW, contentH});
+            m_lineMenu->setContentSize({maxRowW, contentH});
+            float y = contentH - 2.f;
+            for (auto& entry : rows) {
+                if (!entry.row) continue;
+                entry.row->setContentSize({std::max(viewW - 4.f, maxRowW - 4.f), entry.height - 1.f});
+                auto item = CCMenuItemSpriteExtra::create(entry.row, this, menu_selector(GDCodeEditorPopup::onSelectLine));
                 if (!item) continue;
-                item->setTag(static_cast<int>(i));
-                item->setPosition({viewW / 2.f, contentH - (static_cast<float>(rowIndex) + .5f) * kLineH - 2.f});
+                item->setTag(entry.lineIndex);
+                y -= entry.height;
+                item->setPosition({maxRowW / 2.f, y + entry.height / 2.f});
                 m_lineMenu->addChild(item);
             }
         }
@@ -774,10 +797,6 @@ protected:
         std::string clip = utils::clipboard::read();
         if (clip.empty()) {
             showAlert("Code Editor", "The clipboard is empty.");
-            return;
-        }
-        if (clip.size() > kMaxSourceBytes) {
-            showAlert("Code Editor", "That clipboard text is too large to load.");
             return;
         }
         adoptCode(stripMarkdownCodeFences(normalizeNewlines(std::move(clip))));
@@ -935,7 +954,7 @@ protected:
 
     // Builds the popup contents (Geode v6 Popup has no setup() hook, so create() calls this after init).
     bool setup() {
-        this->setTitle("GD Code+ v1.4.1");
+        this->setTitle("GD Code+ v1.4.2");
         if (!m_buttonMenu || !m_mainLayer) return false;
 
         // m_buttonMenu covers the whole popup; anchor it bottom-left so positions
@@ -971,7 +990,6 @@ protected:
         }
 
         m_code = loadEditorCode();
-        if (m_code.size() > kMaxSourceBytes) m_code.clear();
         if (!isBlank(m_code)) {
             m_sourceLabel = editorStatusLabel(m_code);
             refreshFileLabel();
@@ -1197,15 +1215,10 @@ protected:
         logPhase("pick-read-done");
 
         std::string source = read.unwrap();
-        if (source.size() > kMaxSourceBytes) {
-            showAlert("GD Code+", "That .GDC file is too large to convert.");
-            return;
-        }
 
         m_filePath = path;
         m_code = stripUtf8Bom(normalizeNewlines(std::move(source)));
-        // Keep the picked file in memory for Place in Level. Do not write a
-        // 232 KB chess.GDC (or any picked file) into saved.json on the main thread.
+        persistEditorCode(m_code);
         auto name = truncateForUi(fileNameOfPath(path), 40);
         if (name.empty() || looksLikeUriPath(path)) name = "GDC file";
         int n = countLines(m_code);
@@ -1310,13 +1323,6 @@ protected:
             showTaggedAlert("GD Code+", "Pick a <cy>.GDC</c> file or write code in the <cg>Code Editor</c> first.");
             return;
         }
-        if (m_code.size() > kMaxSourceBytes) {
-            m_placing = false;
-            lastRunLog("done");
-            showAlert("GD Code+", "That GDC+ source is too large to place.");
-            return;
-        }
-
         m_placeNew = m_index < 0;
         m_placeReplace = m_replace || m_placeNew;
         m_placeLevel = nullptr;

@@ -2,15 +2,15 @@
 
 ## Download
 
-Get **`shene.gd-code-plus.geode`** (v1.4.1) and install it in Geode:
+Get **`shene.gd-code-plus.geode`** (v1.4.2) and install it in Geode:
 
 - [Download from this repository](https://github.com/shenekhalil36-alt/GDC-for-geode/raw/main/shene.gd-code-plus.geode)
-- [Download from the v1.4.1 release](https://github.com/shenekhalil36-alt/GDC-for-geode/releases/download/v1.4.1/shene.gd-code-plus.geode)
+- [Download from the v1.4.2 release](https://github.com/shenekhalil36-alt/GDC-for-geode/releases/download/v1.4.2/shene.gd-code-plus.geode)
 
 **GD Code+** is Shene Khalil's Geode mod for Geometry Dash. It adds a circular **+** button to the **My Levels** screen. From there you can pick a `.GDC` file or write GDC+ in the built-in **Code Editor** (Shene's coding language for GD levels and triggers), choose a level, and the mod opens Geometry Dash's editor and places the compiled blocks and triggers there.
 
 - Mod ID: `shene.gd-code-plus`
-- Version: v1.4.1
+- Version: v1.4.2
 - Developer: Shene Khalil
 - Geode: 6.2.0
 - Geometry Dash: 2.2091 (Android 64-bit & 32-bit)
@@ -67,7 +67,7 @@ Notes:
 
 ## Ready-made Android build
 
-- `shene.gd-code-plus.geode`: built with Geode SDK 6.2.0 for GD 2.2091, with both Android ABIs inside. Download it from the [repository file](https://github.com/shenekhalil36-alt/GDC-for-geode/raw/main/shene.gd-code-plus.geode) or the [v1.4.1 release](https://github.com/shenekhalil36-alt/GDC-for-geode/releases/download/v1.4.1/shene.gd-code-plus.geode).
+- `shene.gd-code-plus.geode`: built with Geode SDK 6.2.0 for GD 2.2091, with both Android ABIs inside. Download it from the [repository file](https://github.com/shenekhalil36-alt/GDC-for-geode/raw/main/shene.gd-code-plus.geode) or the [v1.4.2 release](https://github.com/shenekhalil36-alt/GDC-for-geode/releases/download/v1.4.2/shene.gd-code-plus.geode).
 
 ## Building the .geode files yourself
 

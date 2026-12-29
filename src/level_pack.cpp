@@ -6,9 +6,6 @@
 namespace gdc {
 namespace {
 
-constexpr size_t kMaxUnpackedBytes = 32u * 1024u * 1024u;
-constexpr size_t kMaxPackedBytes = 16u * 1024u * 1024u;
-
 int b64Value(unsigned char c) {
     if (c >= 'A' && c <= 'Z') return c - 'A';
     if (c >= 'a' && c <= 'z') return c - 'a' + 26;
@@ -26,7 +23,6 @@ bool looksLikeLevelString(std::string const& value) {
 }
 
 std::string gzipCompress(std::string const& raw) {
-    if (raw.size() > kMaxUnpackedBytes) return {};
     // zlib avail_in is uInt. On Android32 that is 32-bit, so reject sizes that
     // would truncate instead of compressing a silently shortened buffer.
     if (raw.size() > static_cast<size_t>(UINT_MAX)) return {};
@@ -49,10 +45,6 @@ std::string gzipCompress(std::string const& raw) {
             return {};
         }
         size_t produced = sizeof(buf) - strm.avail_out;
-        if (out.size() + produced > kMaxPackedBytes) {
-            deflateEnd(&strm);
-            return {};
-        }
         out.append(buf, produced);
     } while (ret != Z_STREAM_END);
     deflateEnd(&strm);
@@ -60,7 +52,7 @@ std::string gzipCompress(std::string const& raw) {
 }
 
 std::string gzipDecompress(std::string const& gz) {
-    if (gz.empty() || gz.size() > kMaxPackedBytes) return {};
+    if (gz.empty()) return {};
     if (gz.size() > static_cast<size_t>(UINT_MAX)) return {};
     z_stream strm{};
     if (inflateInit2(&strm, 15 + 32) != Z_OK) return {};
@@ -80,10 +72,6 @@ std::string gzipDecompress(std::string const& gz) {
             return {};
         }
         size_t produced = sizeof(buf) - strm.avail_out;
-        if (out.size() + produced > kMaxUnpackedBytes) {
-            inflateEnd(&strm);
-            return {};
-        }
         out.append(buf, produced);
         if (ret != Z_STREAM_END && strm.avail_in == availInBefore && strm.avail_out == availOutBefore) {
             inflateEnd(&strm);
@@ -118,7 +106,6 @@ std::string base64UrlEncode(std::string const& raw) {
 
 std::string base64UrlDecode(std::string const& input) {
     std::string in = input;
-    if (in.size() > kMaxPackedBytes) return {};
     std::string cleaned;
     cleaned.reserve(in.size());
     for (unsigned char c : in) {

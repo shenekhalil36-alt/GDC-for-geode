@@ -89,6 +89,27 @@ int main() {
     auto empty = gdc::compile("level \"x\" { bg: #0E0A07; platformer: true; }\n");
     check(empty.ok && !gdcedit::placeBlockReason("level", empty).empty(), "header-only program is refused instead of only changing colours");
 
+    // 5. v1.4.2: editor paste / Pick .GDC keep a 20 MB / 100k-line program intact.
+    std::string big;
+    big.reserve(21u * 1024u * 1024u);
+    std::string longLine(240, 'x');
+    for (int i = 0; i < 100000; i++) {
+        big += "block(0, 0); // ";
+        big += longLine;
+        big += "\n";
+    }
+    while (big.size() < 20u * 1024u * 1024u) big += longLine + "\n";
+    check(big.size() >= 20u * 1024u * 1024u, "generated editor program is at least 20 MB (" + std::to_string(big.size()) + " bytes)");
+    auto bigLines = gdcedit::splitLines(big);
+    check(bigLines.size() >= 100000, "generated editor program has at least 100000 lines (got " + std::to_string(bigLines.size()) + ")");
+    std::string bigPasted = gdcedit::editorPasteRoundTrip(big);
+    check(bigPasted == gdcedit::joinLines(bigLines), "Paste keeps a 20 MB / 100k-line program with no size cap");
+    check(bigPasted.find(longLine) != std::string::npos, "Paste keeps a code line longer than 80 characters");
+    std::string picked = gdcedit::stripUtf8Bom(gdcedit::normalizeNewlines(big));
+    check(picked.size() == big.size() || picked.size() + 1 == big.size(),
+          "Pick .GDC keeps the 20 MB program (" + std::to_string(picked.size()) + " bytes)");
+    check(gdcedit::splitLines(picked).size() >= 100000, "Pick .GDC keeps 100000 lines");
+
     std::cout << (failures ? "FAILED " : "ALL PASSED ") << failures << "\n";
     return failures ? 1 : 0;
 }
