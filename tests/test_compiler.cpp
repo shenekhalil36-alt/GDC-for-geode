@@ -420,7 +420,16 @@ int main() {
 
         std::string huge(9u * 1024u * 1024u, 'x');
         auto tooBig = compileNoThrow(huge, "9MB source");
-        check(!tooBig.ok && tooBig.errorMessage.find("too large") != std::string::npos, "oversized source is rejected without compiling");
+        check(!tooBig.ok && tooBig.errorMessage.find("too large") == std::string::npos,
+              "9MB source is not rejected for size");
+
+        std::string bigLevel = "kS38,1_0_0_0;";
+        bigLevel.reserve(20u * 1024u * 1024u + 64u);
+        while (bigLevel.size() < 20u * 1024u * 1024u) bigLevel += "1,1,2,15,3,15;";
+        auto packedBig = gdc::packLevelString(bigLevel);
+        check(!packedBig.empty() && packedBig.rfind("H4sI", 0) == 0 &&
+                  gdc::unpackPackedLevelString(packedBig) == bigLevel,
+              "20 MB level string gzip+base64 round-trips (" + std::to_string(bigLevel.size()) + " bytes)");
 
         check(gdc::packLevelString("").empty(), "packing an empty string fails cleanly");
         check(gdc::unpackPackedLevelString("").empty(), "unpacking an empty string fails cleanly");

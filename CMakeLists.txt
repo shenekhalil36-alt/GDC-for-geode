@@ -8,7 +8,7 @@ else()
 endif()
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
-project(GDCodePlus VERSION 1.4.1)
+project(GDCodePlus VERSION 1.4.2)
 
 # Mod sources. level_pack.cpp stays in the repo for the compiler tests, but the
 # mod itself never packs or unpacks a raw GD level string.
