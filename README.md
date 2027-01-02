@@ -2,15 +2,15 @@
 
 ## Download
 
-Get **`shene.gd-code-plus.geode`** (v1.5.0) and install it in Geode:
+Get **`shene.gd-code-plus.geode`** (v1.6.0) and install it in Geode:
 
 - [Download from this repository](https://github.com/shenekhalil36-alt/GDC-for-geode/raw/main/shene.gd-code-plus.geode)
-- [Download from the v1.5.0 release](https://github.com/shenekhalil36-alt/GDC-for-geode/releases/download/v1.5.0/shene.gd-code-plus.geode)
+- [Download from the v1.6.0 release](https://github.com/shenekhalil36-alt/GDC-for-geode/releases/download/v1.6.0/shene.gd-code-plus.geode)
 
 **GD Code+** is Shene Khalil's Geode mod for Geometry Dash. It adds a circular **+** button to the **My Levels** screen. From there you can pick a `.GDC` file or write GDC+ in the built-in **Code Editor** (Shene's coding language for GD levels and triggers), choose a level, and the mod opens Geometry Dash's editor and places the compiled blocks and triggers there.
 
 - Mod ID: `shene.gd-code-plus`
-- Version: v1.5.0
+- Version: v1.6.0
 - Developer: Shene Khalil
 - Geode: 6.2.0
 - Geometry Dash: 2.2091 (Android 64-bit & 32-bit)
@@ -67,7 +67,7 @@ Notes:
 
 ## Ready-made Android build
 
-- `shene.gd-code-plus.geode`: built with Geode SDK 6.2.0 for GD 2.2091, with both Android ABIs inside. Download it from the [repository file](https://github.com/shenekhalil36-alt/GDC-for-geode/raw/main/shene.gd-code-plus.geode) or the [v1.5.0 release](https://github.com/shenekhalil36-alt/GDC-for-geode/releases/download/v1.5.0/shene.gd-code-plus.geode).
+- `shene.gd-code-plus.geode`: built with Geode SDK 6.2.0 for GD 2.2091, with both Android ABIs inside. Download it from the [repository file](https://github.com/shenekhalil36-alt/GDC-for-geode/raw/main/shene.gd-code-plus.geode) or the [v1.6.0 release](https://github.com/shenekhalil36-alt/GDC-for-geode/releases/download/v1.6.0/shene.gd-code-plus.geode).
 
 ## Building the .geode files yourself
 
@@ -134,6 +134,7 @@ level "My Level" {
 ```
 
 - `platformer: true` writes `kA22,1`, so the level uses Left / Right / Jump instead of auto-scroll.
+- `two_player: true` writes `kA10,1`, which turns on Geometry Dash 2-player mode so Player 2 controls are active. It can be combined with `platformer: true`.
 - `color1` … `color99` set extra colour channels. British spelling `colour1` … `colour99` works the same way.
 - `blend1` … `blend99` (or `blending1` …) turn on Geometry Dash channel blending / glow for that channel.
 
@@ -151,6 +152,7 @@ level "My Level" {
 - `camera_zoom(at: 0, zoom: 1.15, time: 0)` — trigger **1913**, zoom key **371**.
 - `hide_player(at: 0)` / `show_player(at: 0)` — triggers **1612** / **1613**.
 - `event(at: 0, on: left_down, group: go)` — trigger **3604**. Event IDs: `jump_down` 69, `left_down` 71, `right_down` 73 (and the matching `*_up` release events).
+- `event(..., player: 0)` filters by player with Extra ID 2 (key **525**): `0` both players (default), `1` Player 1, `2` Player 2. GD does not have separate Player 2 event IDs; the same `on:` names are used with `player: 2`.
 - `touch(at: 0, group: go)` — trigger **1595**.
 
 ### Items and branching
@@ -167,8 +169,26 @@ item_compare(at: 0, a: cursor, b: turn, cmp: eq, true: yes, false: no);
 - Named `item` declarations allocate Item IDs from 1, the same way `group` allocates Group IDs.
 - `pickup` is trigger **1817** (key 80 item, 77 count, 139 override).
 - `instant_count` is trigger **1811** (80 item, 51 target, 77 count, 88 `eq`/`gt`/`lt`, 56 activate).
-- `item_edit` is trigger **3619**. `item_compare` is trigger **3620**.
+- `item_edit` is trigger **3619**.
+- `item_compare(at, a, b: 0, cmp: eq, true: 0, false: 0)` is trigger **3620**. `a` and `b` are items (or `0`). `cmp` is `eq`, `gt`, `gte`, `lt`, `lte` or `neq` (key **482**). If the comparison is true, group `true` is spawned (key **51**); otherwise group `false` is spawned (key **71**).
 - `multi: true` writes Multi Trigger key **87**. Triggers inside `group { ... }` get `87,1` automatically, and spawn-targeted groups also get spawn-triggered `62,1` plus `87,1`, so state machines can run more than once.
+
+### Collision blocks and 2-player
+
+```
+blockid hit;
+blockid wall;
+collision_block(2, 1, id: hit, dynamic: true);
+collision_block(4, 1, id: wall);
+collision(at: 0, a: hit, b: wall, target: onhit, activate: true);
+collision(at: 1, a: wall, target: p1touch, player1: true);
+instant_collision(at: 2, a: hit, b: wall, true: touching, false: apart);
+```
+
+- `blockid NAME;` declares a collision Block ID, allocated from 1 like items and groups. A numeric Block ID `0..9999` can be used anywhere a block id is expected.
+- `collision_block(x, y, id: NAME, dynamic: false, ...)` places object **1816**. `id` writes Block ID key **80**. `dynamic: true` writes Dynamic key **94**. Usual object modifiers (`group`, `scale`, `color`, `no_touch`, ...) still work.
+- `collision(at, a, b, target, activate: true, player1: false, player2: false, between_players: false, on_exit: false, group: ...)` is trigger **1815**. Keys: Block A **80**, Block B **95**, target group **51**, activate **56**, trigger on exit **93**, P1 **138**, P2 **200**, PP **201**. If `player1` or `player2` is true, `b` is optional and that player hitbox is used. `between_players: true` checks Player 1 against Player 2.
+- `instant_collision(at, a, b, true: GROUP, false: GROUP, player1: false, player2: false, between_players: false)` is trigger **3609**. It checks once when spawned: `true` uses key **51**, `false` uses key **71**. The same P1/P2/PP keys apply. `b` is optional when `player1` or `player2` is true.
 
 ### Colours
 

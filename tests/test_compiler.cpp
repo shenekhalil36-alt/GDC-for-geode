@@ -616,6 +616,51 @@ int main() {
         check(board[0] == 4 && board[7] == 4 && board[56] == 12 && board[63] == 12, "rooks start in the corners for castling");
     }
 
+    // v1.6.0 collision blocks, collision triggers, event player filter, two-player header
+    {
+        auto r = gdc::compile(
+            "level \"T\" { platformer: true; two_player: true; }\n"
+            "blockid hit;\nblockid wall;\n"
+            "collision_block(1, 1, id: hit, dynamic: true);\n"
+            "collision_block(2, 1, id: 7);\n"
+            "collision(at: 0, a: hit, b: wall, target: go, activate: true);\n"
+            "collision(at: 1, a: hit, target: go, player1: true);\n"
+            "instant_collision(at: 2, a: hit, b: wall, true: yes, false: no);\n"
+            "event(at: 3, on: jump_down, group: go, player: 2);\n"
+            "item_compare(at: 4, a: 1, b: 1, cmp: eq, true: yes, false: no);\n"
+            "group go { }\ngroup yes { }\ngroup no { }\n");
+        check(r.ok, "collision / two-player snippet compiles: " + r.formattedError());
+        check(r.ok && r.headerString.find("kA10,1") != std::string::npos && r.headerString.find("kA22,1") != std::string::npos,
+              "two_player: true writes kA10,1 and platformer still writes kA22,1");
+        check(r.ok && r.objectsString.find("1,1816,2,45,3,45,80,1,94,1;") != std::string::npos,
+              "collision_block uses object 1816, Block ID key 80 and Dynamic key 94");
+        check(r.ok && r.objectsString.find("1,1816,2,75,3,45,80,7;") != std::string::npos,
+              "collision_block accepts a numeric block id");
+        check(r.ok && r.objectsString.find("1,1815,2,15,3,345,80,1,95,2,51,1,56,1;") != std::string::npos,
+              "collision trigger 1815 writes Block A 80, Block B 95, target 51, activate 56");
+        check(r.ok && r.objectsString.find("1,1815,") != std::string::npos && r.objectsString.find(",138,1,") != std::string::npos,
+              "collision player1 writes key 138 and does not require b");
+        check(r.ok && r.objectsString.find("1,3609,2,75,3,345,80,1,95,2,51,2,71,3;") != std::string::npos,
+              "instant_collision 3609 writes true group 51 and false group 71");
+        check(r.ok && r.objectsString.find(",430,69,525,2") != std::string::npos,
+              "event player: 2 writes Extra ID 2 key 525");
+        check(r.ok && r.objectsString.find("1,3620,") != std::string::npos && r.objectsString.find(",482,0") != std::string::npos,
+              "item_compare still emits trigger 3620 with compare key 482");
+
+        auto miss = gdc::compile("collision(at: 0, a: 1, target: go);");
+        check(!miss.ok && miss.errorMessage.find("'b'") != std::string::npos, "collision without b is an error: " + miss.formattedError());
+        auto badP = gdc::compile("event(at: 0, on: jump_down, group: go, player: 3);");
+        check(!badP.ok && badP.errorMessage.find("player") != std::string::npos, "event player must be 0, 1 or 2: " + badP.formattedError());
+        auto dup = gdc::compile("blockid hit; blockid hit;");
+        check(!dup.ok && dup.errorMessage.find("twice") != std::string::npos, "duplicate blockid is an error: " + dup.formattedError());
+        auto noid = gdc::compile("collision_block(0, 0);");
+        check(!noid.ok && noid.errorMessage.find("id") != std::string::npos, "collision_block requires id: " + noid.formattedError());
+        auto unk = gdc::compile("collision_block(0, 0, id: nope);");
+        check(!unk.ok, "unknown collision block id is an error: " + unk.formattedError());
+        auto both = gdc::compile("level \"P\" { platformer: true; two_player: true; } block(0, 0);");
+        check(both.ok && both.headerString.find("kA10,1") != std::string::npos, "two_player works together with platformer");
+    }
+
     std::cout << "\n" << (checks - failures) << "/" << checks << " checks passed\n";
     return failures ? 1 : 0;
 }

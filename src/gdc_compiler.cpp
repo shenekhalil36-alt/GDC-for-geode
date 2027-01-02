@@ -126,7 +126,7 @@ struct Token {
 };
 
 bool isKeyword(const std::string& w) {
-    static const std::set<std::string> kw = {"level", "let", "for", "in", "fn", "group", "item", "if", "else", "return", "true", "false"};
+    static const std::set<std::string> kw = {"level", "let", "for", "in", "fn", "group", "item", "blockid", "if", "else", "return", "true", "false"};
     return kw.count(w) > 0;
 }
 
@@ -343,7 +343,7 @@ std::vector<Token> tokenize(const std::string& src) {
 // ---------------------------------------------------------------- AST
 
 enum class EK { Num, Str, Color, Bool, Var, Unary, Binary, Call };
-enum class SK { Let, Assign, Call, For, Fn, Group, Item, If, Return };
+enum class SK { Let, Assign, Call, For, Fn, Group, Item, BlockId, If, Return };
 
 struct Expr;
 struct Stmt;
@@ -563,6 +563,7 @@ private:
             if (t.text == "fn") return fnDecl();
             if (t.text == "group") return groupStmt();
             if (t.text == "item") return itemStmt();
+            if (t.text == "blockid") return blockIdStmt();
             if (t.text == "if") return ifStmt();
             if (t.text == "return") {
                 next();
@@ -699,6 +700,17 @@ private:
         expectOp(";", "';' after item declaration");
         if (failed()) return nullptr;
         auto s = mkStmt(SK::Item, t.line, t.col);
+        s->name = name.text;
+        return s;
+    }
+
+    StmtP blockIdStmt() {
+        Token t = next();
+        Token name = expectIdent("a collision block id name after 'blockid'");
+        if (failed()) return nullptr;
+        expectOp(";", "';' after blockid declaration");
+        if (failed()) return nullptr;
+        auto s = mkStmt(SK::BlockId, t.line, t.col);
         s->name = name.text;
         return s;
     }
@@ -1034,6 +1046,7 @@ const std::map<std::string, ObjDef>& objects() {
         {"portal", {{"x", "y", "kind"}, 0, false}},
         {"coin", {{"x", "y"}, 1329, true}},
         {"saw", {{"x", "y"}, 88, true}},
+        {"collision_block", {{"x", "y"}, 1816, true}},
     };
     return m;
 }
@@ -1081,7 +1094,9 @@ const std::map<std::string, TrigDef>& triggers() {
         {"camera_static", {1914, {"at"}, {{"time", Value::number(0.5)}, {"exit", Value::boolean(false)}, {"instant", Value::boolean(false)}}}},
         {"hide_player", {1612, {"at"}, {}}},
         {"show_player", {1613, {"at"}, {}}},
-        {"event", {3604, {"at", "on", "group"}, {}}},
+        {"event", {3604, {"at", "on", "group"}, {{"player", Value::number(0)}}}},
+        {"collision", {1815, {"at", "a", "target"}, {{"activate", Value::boolean(true)}, {"player1", Value::boolean(false)}, {"player2", Value::boolean(false)}, {"between_players", Value::boolean(false)}, {"on_exit", Value::boolean(false)}}}},
+        {"instant_collision", {3609, {"at", "a"}, {{"player1", Value::boolean(false)}, {"player2", Value::boolean(false)}, {"between_players", Value::boolean(false)}}}},
         {"touch", {1595, {"at", "group"}, {{"hold", Value::boolean(false)}, {"toggle", Value::text("none")}}}},
         {"pickup", {1817, {"at", "item"}, {{"count", Value::number(1)}, {"override", Value::boolean(false)}}}},
         {"instant_count", {1811, {"at", "item", "target"}, {{"count", Value::number(0)}, {"cmp", Value::text("eq")}, {"activate", Value::boolean(true)}}}},
@@ -1200,6 +1215,8 @@ public:
         if (failed()) return errorResult();
         predeclareItems(program_.body);
         if (failed()) return errorResult();
+        predeclareBlockIds(program_.body);
+        if (failed()) return errorResult();
         execBlock(program_.body, globals_);
         // a top-level return simply ends the program
         m_returning_ = false;
@@ -1221,6 +1238,7 @@ private:
     std::map<std::string, StmtP> functions_;
     std::map<std::string, int> groupIds_;
     std::map<std::string, int> itemIds_;
+    std::map<std::string, int> blockIds_;
     std::vector<int> groupStack_;
     std::shared_ptr<Scope> globals_;
     int groupContext_ = 0;
@@ -1240,6 +1258,7 @@ private:
     std::optional<std::string> line_;
     long long song_ = 0;
     bool platformer_ = false;
+    bool twoPlayer_ = false;
     struct ChannelColor {
         std::string hex = "#FFFFFF";
         int alpha = 255;
@@ -1263,6 +1282,18 @@ private:
         }
         int id = static_cast<int>(groupIds_.size()) + 1;
         groupIds_[name] = id;
+        return id;
+    }
+
+    int blockId(const std::string& name, int line, int col) {
+        auto it = blockIds_.find(name);
+        if (it != blockIds_.end()) return it->second;
+        if (blockIds_.size() >= 9999) {
+            fail("too many collision block ids", line, col);
+            return 0;
+        }
+        int id = static_cast<int>(blockIds_.size()) + 1;
+        blockIds_[name] = id;
         return id;
     }
 
@@ -1315,6 +1346,30 @@ private:
             } else if (st->kind == SK::If) {
                 predeclareItems(st->body, depth + 1);
                 predeclareItems(st->orelse, depth + 1);
+            }
+        }
+    }
+
+    void predeclareBlockIds(const std::vector<StmtP>& body, int depth = 0) {
+        if (failed()) return;
+        if (depth > 64) {
+            fail("block ids are nested too deeply", 1, 1);
+            return;
+        }
+        for (auto& st : body) {
+            if (failed()) return;
+            if (!st) continue;
+            if (st->kind == SK::BlockId) {
+                if (blockIds_.count(st->name)) {
+                    fail("collision block id " + pyRepr(st->name) + " is declared twice", st->line, st->col);
+                    return;
+                }
+                blockId(st->name, st->line, st->col);
+            } else if (st->kind == SK::Group || st->kind == SK::For || st->kind == SK::Fn) {
+                predeclareBlockIds(st->body, depth + 1);
+            } else if (st->kind == SK::If) {
+                predeclareBlockIds(st->body, depth + 1);
+                predeclareBlockIds(st->orelse, depth + 1);
             }
         }
     }
@@ -1399,10 +1454,12 @@ private:
             else lineBlend_ = on;
         } else if (key == "platformer") {
             platformer_ = asBool(v, p.line, p.col, "platformer");
+        } else if (key == "two_player") {
+            twoPlayer_ = asBool(v, p.line, p.col, "two_player");
         } else if (key == "name") {
             levelName_ = show(v);
         } else {
-            fail("unknown level setting " + pyRepr(key) + "; use speed, bg, ground, line, song, platformer, color1..color99, colour1..colour99 or blend1..blend99", p.line, p.col);
+            fail("unknown level setting " + pyRepr(key) + "; use speed, bg, ground, line, song, platformer, two_player, color1..color99, colour1..colour99 or blend1..blend99", p.line, p.col);
         }
     }
 
@@ -1519,6 +1576,23 @@ private:
         return 0;
     }
 
+    int asBlockId(const Value& v, int line, int col, const std::string& what = "block id") {
+        if (failed()) return 0;
+        if (v.type == VT::Num) {
+            long long id = pyInt(v.num);
+            if (id < 0 || id > 9999) {
+                fail(what + " must be between 0 and 9999", line, col);
+                return 0;
+            }
+            return static_cast<int>(id);
+        }
+        std::string name;
+        if (v.type == VT::Str || v.type == VT::Group || v.type == VT::Item) name = v.str;
+        if (!name.empty() && blockIds_.count(name)) return blockIds_[name];
+        fail(what + " must be a declared blockid name or a number 0..9999, got " + typeName(v) + " " + show(v), line, col);
+        return 0;
+    }
+
     int asItem(const Value& v, int line, int col, const std::string& what = "item") {
         if (failed()) return 0;
         if (v.type == VT::Item) return itemId(v.str, line, col);
@@ -1602,6 +1676,9 @@ private:
             case SK::Item:
                 itemId(st->name, st->line, st->col);
                 break;
+            case SK::BlockId:
+                blockId(st->name, st->line, st->col);
+                break;
             case SK::Group: {
                 int gid = groupId(st->name, st->line, st->col);
                 if (failed()) return;
@@ -1661,6 +1738,7 @@ private:
                 if (itemContext_ && itemIds_.count(e->str)) return Value::item(e->str);
                 if (groupIds_.count(e->str)) return Value::group(e->str);
                 if (itemIds_.count(e->str)) return Value::item(e->str);
+                if (blockIds_.count(e->str)) return Value::number(blockIds_[e->str]);
                 if (pads().count(e->str) || orbs().count(e->str) || portals().count(e->str) || easings().count(e->str) ||
                     channels().count(e->str) || speeds().count(e->str) || eventIds().count(e->str) ||
                     instantCmps().count(e->str) || itemOps().count(e->str) || compareOps().count(e->str)) {
@@ -1752,8 +1830,9 @@ private:
         return Value::none();
     }
 
-    Value evalArg(const ExprP& expr, Scope& scope, const std::optional<std::string>& name) {
-        bool asItemArg = name && (*name == "item" || *name == "a" || *name == "b");
+    Value evalArg(const ExprP& expr, Scope& scope, const std::optional<std::string>& name, const std::string& callName = "") {
+        bool collisionCall = callName == "collision" || callName == "instant_collision";
+        bool asItemArg = name && (*name == "item" || ((*name == "a" || *name == "b") && !collisionCall));
         bool asGroupArg = name && (*name == "group" || *name == "groups" || *name == "target" || *name == "kind" ||
                                    *name == "ease" || *name == "channel" || *name == "on" || *name == "cmp" ||
                                    *name == "op" || *name == "assign" || *name == "true" || *name == "false" ||
@@ -1786,7 +1865,7 @@ private:
                     return out;
                 }
                 const std::string& pname = positional[posIndex];
-                out[pname] = Bound{evalArg(a.value, scope, pname), a.line, a.col};
+                out[pname] = Bound{evalArg(a.value, scope, pname, call.str), a.line, a.col};
                 posIndex++;
             } else {
                 seenNamed = true;
@@ -1795,7 +1874,7 @@ private:
                     fail("argument " + pyRepr(*a.name) + " given twice", a.line, a.col);
                     return out;
                 }
-                out[argName] = Bound{evalArg(a.value, scope, argName), a.line, a.col};
+                out[argName] = Bound{evalArg(a.value, scope, argName, call.str), a.line, a.col};
             }
         }
         return out;
@@ -1940,6 +2019,19 @@ private:
         }
         std::vector<int> groups = currentGroups();
         std::vector<std::pair<int, std::string>> props;
+        if (call.str == "collision_block") {
+            if (!bound.count("id")) {
+                fail("collision_block() is missing argument 'id'", call.line, call.col);
+                return;
+            }
+            int bid = asBlockId(bound["id"].v, bound["id"].line, bound["id"].col, "collision_block id");
+            if (failed()) return;
+            props.push_back({80, intToStr(bid)});
+            bool dynamic = false;
+            if (bound.count("dynamic")) dynamic = asBool(bound["dynamic"].v, bound["dynamic"].line, bound["dynamic"].col, "dynamic");
+            if (failed()) return;
+            if (dynamic) props.push_back({94, "1"});
+        }
         bool blending = false;
         if (bound.count("blending")) blending = asBool(bound["blending"].v, bound["blending"].line, bound["blending"].col, "blending");
         if (!blending && bound.count("glow")) blending = asBool(bound["glow"].v, bound["glow"].line, bound["glow"].col, "glow");
@@ -1957,6 +2049,7 @@ private:
                 if (std::find(groups.begin(), groups.end(), gid) == groups.end()) groups.push_back(gid);
                 continue;
             }
+            if (call.str == "collision_block" && (*a.name == "id" || *a.name == "dynamic")) continue;
             if (*a.name == "blending" || *a.name == "glow") continue;
             if (*a.name == "opacity") {
                 fail("opacity is not a per-object Geometry Dash property; use #RRGGBBAA or #RGBA on color/detail so the compiler writes channel opacity", l, c);
@@ -2011,6 +2104,8 @@ private:
         if (trigName == "move") { allowed.insert("to"); allowed.insert("center"); }
         if (trigName == "camera_static") allowed.insert("target");
         if (trigName == "item_edit") allowed.insert("target");
+        if (trigName == "collision" || trigName == "instant_collision") allowed.insert("b");
+        if (trigName == "instant_collision") { allowed.insert("true"); allowed.insert("false"); }
         for (auto& kv : bound) {
             if (!allowed.count(kv.first)) {
                 fail("unknown argument " + pyRepr(kv.first) + " for " + call.str + "()", kv.second.line, kv.second.col);
@@ -2248,10 +2343,59 @@ private:
         } else if (nm == "event") {
             int g = asGroup(bound["group"].v, bound["group"].line, bound["group"].col);
             int ev = namedOp("on", eventIds(), "event");
+            int player = static_cast<int>(pyInt(asNumber(valueOr("player"), call.line, call.col, "event player")));
             if (failed()) return;
+            if (player < 0 || player > 2) {
+                fail("event() player must be 0 (both), 1 (player 1) or 2 (player 2)", call.line, call.col);
+                return;
+            }
             props.push_back({51, intToStr(g)});
             props.push_back({430, intToStr(ev)});
+            if (player) props.push_back({525, intToStr(player)});
             p.spawnTargets.push_back(g);
+        } else if (nm == "collision" || nm == "instant_collision") {
+            bool p1 = asBool(valueOr("player1"), call.line, call.col, "player1");
+            bool p2 = asBool(valueOr("player2"), call.line, call.col, "player2");
+            bool pp = asBool(valueOr("between_players"), call.line, call.col, "between_players");
+            if (failed()) return;
+            int blockA = asBlockId(bound["a"].v, bound["a"].line, bound["a"].col, nm + " a");
+            if (failed()) return;
+            int blockB = 0;
+            bool haveB = bound.count("b") > 0;
+            if (!haveB && !p1 && !p2 && !pp) {
+                fail(nm + "() is missing argument 'b' (or set player1/player2/between_players)", call.line, call.col);
+                return;
+            }
+            if (haveB) {
+                blockB = asBlockId(bound["b"].v, bound["b"].line, bound["b"].col, nm + " b");
+                if (failed()) return;
+            }
+            props.push_back({80, intToStr(blockA)});
+            if (haveB) props.push_back({95, intToStr(blockB)});
+            if (p1) props.push_back({138, "1"});
+            if (p2) props.push_back({200, "1"});
+            if (pp) props.push_back({201, "1"});
+            if (nm == "collision") {
+                int target = asGroup(bound["target"].v, bound["target"].line, bound["target"].col, "collision target");
+                bool activate = asBool(valueOr("activate"), call.line, call.col, "activate");
+                bool onExit = asBool(valueOr("on_exit"), call.line, call.col, "on_exit");
+                if (failed()) return;
+                props.push_back({51, intToStr(target)});
+                props.push_back({56, activate ? "1" : "0"});
+                if (onExit) props.push_back({93, "1"});
+                p.spawnTargets.push_back(target);
+            } else {
+                if (bound.count("true")) {
+                    int t = asGroup(bound["true"].v, bound["true"].line, bound["true"].col, "instant_collision true");
+                    if (failed()) return;
+                    if (t) { props.push_back({51, intToStr(t)}); p.spawnTargets.push_back(t); }
+                }
+                if (bound.count("false")) {
+                    int f = asGroup(bound["false"].v, bound["false"].line, bound["false"].col, "instant_collision false");
+                    if (failed()) return;
+                    if (f) { props.push_back({71, intToStr(f)}); p.spawnTargets.push_back(f); }
+                }
+            }
         } else if (nm == "touch") {
             int g = asGroup(bound["group"].v, bound["group"].line, bound["group"].col);
             if (failed()) return;
@@ -2333,7 +2477,8 @@ private:
         if (bound.count("group") && (nm == "pulse" || nm == "shake" || nm == "color_trigger" || nm == "zoom" ||
                                      nm == "camera_zoom" || nm == "camera_static" || nm == "hide_player" ||
                                      nm == "show_player" || nm == "pickup" || nm == "instant_count" ||
-                                     nm == "item_edit" || nm == "item_compare")) {
+                                     nm == "item_edit" || nm == "item_compare" || nm == "collision" ||
+                                     nm == "instant_collision")) {
             int gid = asGroup(bound["group"].v, bound["group"].line, bound["group"].col);
             if (failed()) return;
             if (std::find(groups.begin(), groups.end(), gid) == groups.end()) groups.push_back(gid);
@@ -2400,7 +2545,7 @@ private:
             "kA6", "0", "kA7", "0", "kA25", "0", "kA17", "0", "kA18", "0",
             "kS39", "0", "kA2", "0", "kA3", "0", "kA8", "0",
             "kA4", intToStr(speed_),
-            "kA9", "0", "kA10", "0", "kA22", platformer_ ? "1" : "0",
+            "kA9", "0", "kA10", twoPlayer_ ? "1" : "0", "kA22", platformer_ ? "1" : "0",
             "kA23", "0", "kA24", "0",
             "kA27", "1", "kA40", "1", "kA41", "1", "kA42", "1",
             "kA28", "0", "kA29", "0",
