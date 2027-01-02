@@ -296,12 +296,10 @@ std::vector<Token> tokenize(const std::string& src) {
             std::string hexd = src.substr(i, j - i);
             if (hexd.size() == 3 || hexd.size() == 4) {
                 std::string e;
-                for (size_t k = 0; k < 3; k++) { e += hexd[k]; e += hexd[k]; }
+                for (size_t k = 0; k < hexd.size(); k++) { e += hexd[k]; e += hexd[k]; }
                 hexd = e;
-            } else if (hexd.size() == 8) {
-                hexd.resize(6);
             }
-            if (hexd.size() != 6) {
+            if (hexd.size() != 6 && hexd.size() != 8) {
                 fail("a color must be #RGB, #RGBA, #RRGGBB or #RRGGBBAA", sl, sc);
                 return tokens;
             }
@@ -934,20 +932,50 @@ bool isHexDigit(char c) {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
 
+const std::map<std::string, std::string>& namedColors() {
+    static const std::map<std::string, std::string> m = {
+        {"red", "#FF0000"}, {"green", "#00FF00"}, {"blue", "#0000FF"},
+        {"yellow", "#FFFF00"}, {"orange", "#FF8C00"}, {"purple", "#800080"},
+        {"pink", "#FF69B4"}, {"cyan", "#00FFFF"}, {"white", "#FFFFFF"},
+        {"black", "#000000"}, {"gray", "#808080"}, {"grey", "#808080"},
+        {"brown", "#8B4513"}, {"gold", "#FFD700"}, {"lime", "#32CD32"},
+        {"navy", "#000080"}, {"teal", "#008080"},
+    };
+    return m;
+}
+
+bool isNamedColor(const std::string& name) {
+    return namedColors().count(lower(name)) > 0;
+}
+
+std::string canonicalColorArg(std::string name) {
+    if (name == "colour") return "color";
+    return name;
+}
+
+std::string canonicalTriggerName(const std::string& name) {
+    if (name == "colour_trigger") return "color_trigger";
+    return name;
+}
+
 // Accepts #RGB / #RGBA / #RRGGBB / #RRGGBBAA (optional '#'). Never throws; invalid input becomes white.
-std::string normalizeHexColor(std::string hex) {
+// RGB is always 6 hex digits. Alpha is kept when the source had 4 or 8 digits.
+std::string normalizeHexColor(std::string hex, int* alphaOut = nullptr) {
+    if (alphaOut) *alphaOut = 255;
     if (!hex.empty() && hex[0] == '#') hex.erase(hex.begin());
     for (char& c : hex) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     for (char c : hex) if (!isHexDigit(c)) return "#FFFFFF";
-    if ((hex.size() == 3 || hex.size() == 4) && isHexDigit(hex[0]) && isHexDigit(hex[1]) && isHexDigit(hex[2])) {
+    if (hex.size() == 3 || hex.size() == 4) {
         std::string expanded;
-        for (size_t k = 0; k < 3; k++) { expanded += hex[k]; expanded += hex[k]; }
+        for (size_t k = 0; k < hex.size(); k++) { expanded += hex[k]; expanded += hex[k]; }
         hex = std::move(expanded);
-    } else if (hex.size() == 8) {
+    }
+    if (hex.size() != 6 && hex.size() != 8) return "#FFFFFF";
+    for (char c : hex) if (!isHexDigit(c)) return "#FFFFFF";
+    if (hex.size() == 8) {
+        if (alphaOut) *alphaOut = static_cast<int>(std::strtol(hex.substr(6, 2).c_str(), nullptr, 16));
         hex.resize(6);
     }
-    if (hex.size() != 6) return "#FFFFFF";
-    for (char c : hex) if (!isHexDigit(c)) return "#FFFFFF";
     return "#" + hex;
 }
 
@@ -958,6 +986,14 @@ void rgbOf(const std::string& hex, int& r, int& g, int& b) {
         return static_cast<int>(std::strtol(h.substr(i, 2).c_str(), nullptr, 16));
     };
     r = part(1); g = part(3); b = part(5);
+}
+
+std::string opacityText(int alpha) {
+    if (alpha < 0) alpha = 0;
+    if (alpha > 255) alpha = 255;
+    if (alpha == 255) return "1";
+    if (alpha == 0) return "0";
+    return fmtNum(static_cast<double>(alpha) / 255.0);
 }
 
 // ---------------------------------------------------------------- built-ins
@@ -1005,9 +1041,9 @@ bool isObjectCall(const std::string& n) { return objects().count(n) > 0; }
 
 const std::map<std::string, int>& modifiers() {
     static const std::map<std::string, int> m = {
-        {"rot", 6}, {"rotation", 6}, {"scale", 32}, {"color", 21}, {"detail", 22},
+        {"rot", 6}, {"rotation", 6}, {"scale", 32}, {"color", 21}, {"colour", 21}, {"detail", 22},
         {"flip_x", 4}, {"flip_y", 5}, {"layer", 20}, {"z", 24}, {"z_order", 25},
-        {"parent", 34}, {"no_touch", 121},
+        {"parent", 34}, {"no_touch", 121}, {"blending", 0}, {"glow", 0},
     };
     return m;
 }
@@ -1038,6 +1074,7 @@ const std::map<std::string, TrigDef>& triggers() {
         {"rotate", {1346, {"at", "group"}, {{"deg", Value::number(90)}, {"time", Value::number(0.5)}}}},
         {"shake", {1520, {"at"}, {{"strength", Value::number(2)}, {"interval", Value::number(0.05)}, {"time", Value::number(0.5)}}}},
         {"color_trigger", {899, {"at", "channel", "color"}, {{"time", Value::number(0.5)}}}},
+        {"colour_trigger", {899, {"at", "channel", "color"}, {{"time", Value::number(0.5)}}}},
         {"spawn", {1268, {"at", "group"}, {{"delay", Value::number(0)}}}},
         {"zoom", {1913, {"at"}, {{"scale", Value::number(1)}, {"time", Value::number(0.5)}}}},
         {"camera_zoom", {1913, {"at"}, {{"zoom", Value::number(1)}, {"scale", Value::number(1)}, {"time", Value::number(0.5)}}}},
@@ -1053,7 +1090,7 @@ const std::map<std::string, TrigDef>& triggers() {
     };
     return m;
 }
-bool isTriggerCall(const std::string& n) { return triggers().count(n) > 0; }
+bool isTriggerCall(const std::string& n) { return triggers().count(n) > 0 || n == "colour_trigger"; }
 
 const std::map<std::string, int>& eventIds() {
     static const std::map<std::string, int> m = {
@@ -1203,7 +1240,19 @@ private:
     std::optional<std::string> line_;
     long long song_ = 0;
     bool platformer_ = false;
-    std::map<int, std::string> channels_;
+    struct ChannelColor {
+        std::string hex = "#FFFFFF";
+        int alpha = 255;
+        bool blending = false;
+    };
+    std::map<int, ChannelColor> channels_;
+    std::map<std::string, int> autoColors_;
+    int bgAlpha_ = 255;
+    int groundAlpha_ = 255;
+    int lineAlpha_ = 255;
+    bool bgBlend_ = false;
+    bool groundBlend_ = false;
+    bool lineBlend_ = false;
 
     int groupId(const std::string& name, int line, int col) {
         auto it = groupIds_.find(name);
@@ -1312,24 +1361,48 @@ private:
                 fail("unknown speed " + pyRepr(show(v)) + "; use 0.5x, 1x, 2x, 3x or 4x", p.line, p.col);
             }
         } else if (key == "bg" || key == "ground" || key == "line") {
-            std::string c = asColor(v, p.line, p.col, key);
+            ChannelColor c = asChannelColor(v, p.line, p.col, key);
             if (failed()) return;
-            if (key == "bg") bg_ = c; else if (key == "ground") ground_ = c; else line_ = c;
+            if (key == "bg") { bg_ = c.hex; bgAlpha_ = c.alpha; }
+            else if (key == "ground") { ground_ = c.hex; groundAlpha_ = c.alpha; }
+            else { line_ = c.hex; lineAlpha_ = c.alpha; }
         } else if (key == "song") {
             song_ = pyInt(asNumber(v, p.line, p.col, "song"));
-        } else if (key.rfind("color", 0) == 0 && key.size() > 5 && key.find_first_not_of("0123456789", 5) == std::string::npos) {
-            int cid = std::atoi(key.c_str() + 5);
+        } else if ((key.rfind("color", 0) == 0 && key.size() > 5 && key.find_first_not_of("0123456789", 5) == std::string::npos) ||
+                   (key.rfind("colour", 0) == 0 && key.size() > 6 && key.find_first_not_of("0123456789", 6) == std::string::npos)) {
+            size_t digitsAt = key.rfind("colour", 0) == 0 ? 6 : 5;
+            int cid = std::atoi(key.c_str() + digitsAt);
             if (cid < 1 || cid > 99) {
-                fail("color channel must be color1..color99", p.line, p.col);
+                fail("color channel must be color1..color99 or colour1..colour99", p.line, p.col);
                 return;
             }
-            channels_[cid] = asColor(v, p.line, p.col, key);
+            ChannelColor c = asChannelColor(v, p.line, p.col, key);
+            if (failed()) return;
+            auto& slot = channels_[cid];
+            slot.hex = c.hex;
+            slot.alpha = c.alpha;
+        } else if ((key.rfind("blend", 0) == 0 && key.size() > 5 && key.find_first_not_of("0123456789", 5) == std::string::npos) ||
+                   (key.rfind("blending", 0) == 0 && key.size() > 8 && key.find_first_not_of("0123456789", 8) == std::string::npos)) {
+            size_t digitsAt = key.rfind("blending", 0) == 0 ? 8 : 5;
+            int cid = std::atoi(key.c_str() + digitsAt);
+            if (cid < 1 || cid > 999) {
+                fail("blend channel must be blend1..blend999", p.line, p.col);
+                return;
+            }
+            channels_[cid].blending = asBool(v, p.line, p.col, key);
+        } else if (key == "bg_blend" || key == "ground_blend" || key == "line_blend" ||
+                   key == "bg_glow" || key == "ground_glow" || key == "line_glow") {
+            bool on = asBool(v, p.line, p.col, key);
+            if (failed()) return;
+            if (key.rfind("bg", 0) == 0) bgBlend_ = on;
+            else if (key.rfind("ground", 0) == 0) groundBlend_ = on;
+            else lineBlend_ = on;
         } else if (key == "platformer") {
             platformer_ = asBool(v, p.line, p.col, "platformer");
         } else if (key == "name") {
             levelName_ = show(v);
         } else {
-            fail("unknown level setting " + pyRepr(key) + "; use speed, bg, ground, line, song, platformer or color1..color99", p.line, p.col);
+            fail("unknown level setting " + pyRepr(key) + "; use speed, bg, ground, line, song, platformer, color1..color99, colour1..colour99 or blend1..blend99", p.line, p.col);
         }
     }
 
@@ -1351,29 +1424,74 @@ private:
         return v.num;
     }
 
-    std::string asColor(const Value& v, int line, int col, const std::string& what) {
-        if (failed()) return "#FFFFFF";
+    ChannelColor asChannelColor(const Value& v, int line, int col, const std::string& what) {
+        ChannelColor out;
+        if (failed()) return out;
         std::string raw;
         if (v.type == VT::Color) raw = v.str;
         else if (v.type == VT::Str && !v.str.empty() && v.str[0] == '#') raw = v.str;
+        else if (v.type == VT::Str && isNamedColor(v.str)) raw = namedColors().at(lower(v.str));
+        else if (v.type == VT::Group && isNamedColor(v.str) && !groupIds_.count(v.str)) raw = namedColors().at(lower(v.str));
         else {
-            fail(what + " must be a color like #FF2E63, got " + show(v), line, col);
-            return "#FFFFFF";
+            fail(what + " must be a color like #FF2E63 or a named colour such as red, got " + show(v), line, col);
+            return out;
         }
-        std::string normalized = normalizeHexColor(raw);
         std::string check = raw;
         if (!check.empty() && check[0] == '#') check.erase(check.begin());
         if (check.size() != 3 && check.size() != 4 && check.size() != 6 && check.size() != 8) {
             fail(what + " must be a color like #FF2E63, got " + show(v), line, col);
-            return "#FFFFFF";
+            return out;
         }
         for (char c : check) {
             if (!isHexDigit(c)) {
                 fail(what + " must be a color like #FF2E63, got " + show(v), line, col);
-                return "#FFFFFF";
+                return out;
             }
         }
-        return normalized;
+        int alpha = 255;
+        out.hex = normalizeHexColor(raw, &alpha);
+        out.alpha = alpha;
+        return out;
+    }
+
+    std::string asColor(const Value& v, int line, int col, const std::string& what) {
+        return asChannelColor(v, line, col, what).hex;
+    }
+
+    bool channelTaken(int cid) const {
+        return channels_.count(cid) > 0;
+    }
+
+    int allocColorChannel(const ChannelColor& color, bool blending, int line, int col) {
+        std::string key = color.hex + "/" + intToStr(color.alpha) + "/" + (blending ? "1" : "0");
+        auto found = autoColors_.find(key);
+        if (found != autoColors_.end()) return found->second;
+        for (int cid = 1; cid <= 999; cid++) {
+            if (channelTaken(cid)) continue;
+            ChannelColor stored = color;
+            stored.blending = blending;
+            channels_[cid] = stored;
+            autoColors_[key] = cid;
+            return cid;
+        }
+        fail("no free colour channel left (GD channels 1..999 are full)", line, col);
+        return 1;
+    }
+
+    int resolveObjectChannel(const Value& v, bool blending, int line, int col, const std::string& what) {
+        if (failed()) return 0;
+        if (v.type == VT::Num) {
+            long long cid = pyInt(v.num);
+            if (cid < 0 || cid > 9999) {
+                fail(what + " channel must be between 0 and 9999", line, col);
+                return 0;
+            }
+            if (blending && cid >= 1 && cid <= 999) channels_[static_cast<int>(cid)].blending = true;
+            return static_cast<int>(cid);
+        }
+        ChannelColor color = asChannelColor(v, line, col, what);
+        if (failed()) return 0;
+        return allocColorChannel(color, blending, line, col);
     }
 
     bool asBool(const Value& v, int line, int col, const std::string& what) {
@@ -1548,6 +1666,9 @@ private:
                     instantCmps().count(e->str) || itemOps().count(e->str) || compareOps().count(e->str)) {
                     return Value::text(e->str);
                 }
+                if (isNamedColor(e->str) && !groupContext_ && !itemContext_) {
+                    return Value::color(namedColors().at(lower(e->str)));
+                }
                 if (itemContext_) return Value::item(e->str);
                 if (groupContext_) return Value::group(e->str);
                 fail("unknown name " + pyRepr(e->str), e->line, e->col);
@@ -1637,6 +1758,7 @@ private:
                                    *name == "ease" || *name == "channel" || *name == "on" || *name == "cmp" ||
                                    *name == "op" || *name == "assign" || *name == "true" || *name == "false" ||
                                    *name == "to" || *name == "center" || *name == "toggle");
+        if (name && (*name == "color" || *name == "colour" || *name == "detail")) asGroupArg = false;
         if (name && *name == "target") {
             asGroupArg = true;
         }
@@ -1668,11 +1790,12 @@ private:
                 posIndex++;
             } else {
                 seenNamed = true;
-                if (out.count(*a.name)) {
+                std::string argName = canonicalColorArg(*a.name);
+                if (out.count(argName) || out.count(*a.name)) {
                     fail("argument " + pyRepr(*a.name) + " given twice", a.line, a.col);
                     return out;
                 }
-                out[*a.name] = Bound{evalArg(a.value, scope, a.name), a.line, a.col};
+                out[argName] = Bound{evalArg(a.value, scope, argName), a.line, a.col};
             }
         }
         return out;
@@ -1817,10 +1940,15 @@ private:
         }
         std::vector<int> groups = currentGroups();
         std::vector<std::pair<int, std::string>> props;
+        bool blending = false;
+        if (bound.count("blending")) blending = asBool(bound["blending"].v, bound["blending"].line, bound["blending"].col, "blending");
+        if (!blending && bound.count("glow")) blending = asBool(bound["glow"].v, bound["glow"].line, bound["glow"].col, "glow");
+        if (failed()) return;
         for (auto& a : call.args) {
             if (failed()) return;
             if (!a.name || std::find(positional.begin(), positional.end(), *a.name) != positional.end()) continue;
-            const Bound& bd = bound[*a.name];
+            std::string argName = canonicalColorArg(*a.name);
+            const Bound& bd = bound.count(argName) ? bound[argName] : bound[*a.name];
             const Value& v = bd.v;
             int l = bd.line, c = bd.col;
             if (*a.name == "group" || *a.name == "groups") {
@@ -1829,20 +1957,33 @@ private:
                 if (std::find(groups.begin(), groups.end(), gid) == groups.end()) groups.push_back(gid);
                 continue;
             }
+            if (*a.name == "blending" || *a.name == "glow") continue;
+            if (*a.name == "opacity") {
+                fail("opacity is not a per-object Geometry Dash property; use #RRGGBBAA or #RGBA on color/detail so the compiler writes channel opacity", l, c);
+                return;
+            }
             auto mit = modifiers().find(*a.name);
             if (mit == modifiers().end()) {
-                fail("unknown modifier " + pyRepr(*a.name) + " on " + call.str + "(); use rot, scale, group, color, detail, flip_x, flip_y, layer, z, z_order, parent or no_touch", l, c);
+                fail("unknown modifier " + pyRepr(*a.name) + " on " + call.str + "(); use rot, scale, group, color, colour, detail, blending, glow, flip_x, flip_y, layer, z, z_order, parent or no_touch", l, c);
                 return;
             }
             int key = mit->second;
             if (*a.name == "flip_x" || *a.name == "flip_y" || *a.name == "no_touch" || *a.name == "parent") {
                 props.push_back({key, asBool(v, l, c, *a.name) ? "1" : "0"});
-            } else if (*a.name == "color" || *a.name == "detail" || *a.name == "layer" || *a.name == "z" || *a.name == "z_order") {
+            } else if (argName == "color" || *a.name == "detail") {
+                int cid = resolveObjectChannel(v, blending && argName == "color", l, c, *a.name);
+                if (failed()) return;
+                props.push_back({key, intToStr(cid)});
+            } else if (*a.name == "layer" || *a.name == "z" || *a.name == "z_order") {
                 props.push_back({key, intToStr(pyInt(asNumber(v, l, c, *a.name)))});
             } else {
                 props.push_back({key, fmtNum(asNumber(v, l, c, *a.name))});
             }
             if (failed()) return;
+        }
+        if (blending && !bound.count("color") && !bound.count("colour")) {
+            // blending with the default channel still marks channel 1 as blended
+            channels_[1].blending = true;
         }
         if (call.str == "text") {
             const Bound& lb = bound["label"];
@@ -1859,16 +2000,17 @@ private:
 
     void placeTrigger(const Expr& call, Scope& scope) {
         if (failed()) return;
-        const TrigDef& def = triggers().at(call.str);
+        const std::string trigName = canonicalTriggerName(call.str);
+        const TrigDef& def = triggers().at(trigName);
         std::vector<std::string> positional = {"at"};
         auto bound = bindArgs(call, positional, scope);
         if (failed()) return;
         std::set<std::string> allowed(def.required.begin(), def.required.end());
         for (auto& d : def.defaults) allowed.insert(d.first);
         allowed.insert("y"); allowed.insert("group"); allowed.insert("spawn"); allowed.insert("touch"); allowed.insert("multi");
-        if (call.str == "move") { allowed.insert("to"); allowed.insert("center"); }
-        if (call.str == "camera_static") allowed.insert("target");
-        if (call.str == "item_edit") allowed.insert("target");
+        if (trigName == "move") { allowed.insert("to"); allowed.insert("center"); }
+        if (trigName == "camera_static") allowed.insert("target");
+        if (trigName == "item_edit") allowed.insert("target");
         for (auto& kv : bound) {
             if (!allowed.count(kv.first)) {
                 fail("unknown argument " + pyRepr(kv.first) + " for " + call.str + "()", kv.second.line, kv.second.col);
@@ -1884,8 +2026,8 @@ private:
         auto num = [&](const std::string& k) {
             if (failed()) return 0.0;
             auto it = bound.find(k);
-            if (it != bound.end()) return asNumber(it->second.v, it->second.line, it->second.col, call.str + "() " + k);
-            for (auto& d : def.defaults) if (d.first == k) return asNumber(d.second, call.line, call.col, call.str + "() " + k);
+            if (it != bound.end()) return asNumber(it->second.v, it->second.line, it->second.col, trigName + "() " + k);
+            for (auto& d : def.defaults) if (d.first == k) return asNumber(d.second, call.line, call.col, trigName + "() " + k);
             fail("internal: missing default " + k, call.line, call.col);
             return 0.0;
         };
@@ -1908,8 +2050,8 @@ private:
         std::vector<int> groups = currentGroups();
         Placed p;
         p.trigger = true;
-        p.trigType = call.str;
-        const std::string& nm = call.str;
+        p.trigType = trigName;
+        const std::string& nm = trigName;
 
         auto namedOp = [&](const std::string& key, const std::map<std::string, int>& table, const std::string& what) {
             if (failed()) return 0;
@@ -1992,6 +2134,8 @@ private:
             int target, ttype;
             if (tb.v.type == VT::Str && (tb.v.str == "bg" || tb.v.str == "ground")) {
                 target = channels().at(tb.v.str); ttype = 0;
+            } else if (tb.v.type == VT::Num) {
+                target = static_cast<int>(pyInt(tb.v.num)); ttype = 0;
             } else {
                 target = asGroup(tb.v, tb.line, tb.col, "pulse target"); ttype = 1;
             }
@@ -2031,13 +2175,23 @@ private:
         } else if (nm == "color_trigger") {
             const Bound& cb = bound["channel"];
             int ch;
-            if (cb.v.type == VT::Str) {
-                auto it = channels().find(cb.v.str);
-                if (it == channels().end()) {
-                    fail("unknown color channel " + pyRepr(cb.v.str) + "; use bg, ground, line or a channel number", cb.line, cb.col);
+            if (cb.v.type == VT::Str || cb.v.type == VT::Group) {
+                std::string cname = cb.v.str;
+                auto it = channels().find(cname);
+                if (it != channels().end()) {
+                    ch = it->second;
+                } else if ((cname.rfind("color", 0) == 0 && cname.size() > 5 && cname.find_first_not_of("0123456789", 5) == std::string::npos) ||
+                           (cname.rfind("colour", 0) == 0 && cname.size() > 6 && cname.find_first_not_of("0123456789", 6) == std::string::npos)) {
+                    size_t digitsAt = cname.rfind("colour", 0) == 0 ? 6 : 5;
+                    ch = std::atoi(cname.c_str() + digitsAt);
+                    if (ch < 1 || ch > 999) {
+                        fail("color channel must be color1..color999 or colour1..colour999", cb.line, cb.col);
+                        return;
+                    }
+                } else {
+                    fail("unknown color channel " + pyRepr(cname) + "; use bg, ground, line, color1 or a channel number", cb.line, cb.col);
                     return;
                 }
-                ch = it->second;
             } else {
                 ch = static_cast<int>(pyInt(asNumber(cb.v, cb.line, cb.col, "channel")));
             }
@@ -2224,15 +2378,22 @@ private:
     }
 
     std::string header() const {
-        auto chan = [](int cid, const std::string& c) {
-            int r, g, b; rgbOf(c, r, g, b);
-            return "1_" + intToStr(r) + "_2_" + intToStr(g) + "_3_" + intToStr(b) + "_11_255_12_255_13_255_4_-1_6_" + intToStr(cid) + "_7_1_15_1_18_0_8_1|";
+        auto chan = [](int cid, const ChannelColor& c) {
+            int r, g, b; rgbOf(c.hex, r, g, b);
+            std::string s = "1_" + intToStr(r) + "_2_" + intToStr(g) + "_3_" + intToStr(b) + "_11_255_12_255_13_255_4_-1";
+            if (c.blending) s += "_5_1";
+            s += "_6_" + intToStr(cid) + "_7_" + opacityText(c.alpha) + "_15_" + opacityText(c.alpha) + "_18_0_8_1|";
+            return s;
         };
-        std::string colors = chan(1000, bg_) + chan(1001, ground_);
-        colors += chan(1002, line_ ? *line_ : "#FFFFFF");
-        colors += chan(1004, "#FFFFFF");
+        ChannelColor bgC{bg_, bgAlpha_, bgBlend_};
+        ChannelColor groundC{ground_, groundAlpha_, groundBlend_};
+        ChannelColor lineC{line_ ? *line_ : "#FFFFFF", lineAlpha_, lineBlend_};
+        ChannelColor whiteC{"#FFFFFF", 255, false};
+        std::string colors = chan(1000, bgC) + chan(1001, groundC);
+        colors += chan(1002, lineC);
+        colors += chan(1004, whiteC);
         for (auto& kv : channels_) colors += chan(kv.first, kv.second);
-        if (!channels_.count(1)) colors += chan(1, "#FFFFFF");
+        if (!channels_.count(1)) colors += chan(1, whiteC);
         std::vector<std::string> parts = {
             "kS38", colors,
             "kA13", "0", "kA15", "0", "kA16", "0", "kA14", "",
