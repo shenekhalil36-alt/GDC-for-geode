@@ -236,6 +236,7 @@ float parseFloatPrefix(std::string const& text, float fallback) {
 // Header is comma-separated key,value pairs from gdc::compile (kA22, kA4, kS38, ...).
 struct HeaderSettings {
     bool platformer = false;
+    bool twoPlayer = false;
     bool hasSpeed = false;
     int speed = 0;
     bool hasSong = false;
@@ -255,6 +256,7 @@ HeaderSettings parseHeaderSettings(std::string const& header) {
             ? header.substr(comma + 1)
             : header.substr(comma + 1, next - comma - 1);
         if (key == "kA22") settings.platformer = value == "1";
+        else if (key == "kA10") settings.twoPlayer = value == "1";
         else if (key == "kA4") {
             settings.hasSpeed = true;
             settings.speed = parseIntPrefix(value, 0);
@@ -281,6 +283,7 @@ struct PendingPlacement {
     std::string sourceName;
     bool replace = true;
     bool platformer = false;
+    bool twoPlayer = false;
     bool hasSpeed = false;
     int speed = 0;
     bool hasSong = false;
@@ -962,7 +965,7 @@ protected:
 
     // Builds the popup contents (Geode v6 Popup has no setup() hook, so create() calls this after init).
     bool setup() {
-        this->setTitle("GD Code+ v1.5.0");
+        this->setTitle("GD Code+ v1.6.0");
         if (!m_buttonMenu || !m_mainLayer) return false;
 
         // m_buttonMenu covers the whole popup; anchor it bottom-left so positions
@@ -1249,6 +1252,7 @@ protected:
         std::string levelName;
         std::string sourceName;
         bool platformer = false;
+        bool twoPlayer = false;
         bool hasSpeed = false;
         int speed = 0;
         bool hasSong = false;
@@ -1429,6 +1433,7 @@ protected:
         g_pending.sourceName = outcome.sourceName.empty() ? "GDC+ code" : outcome.sourceName;
         g_pending.replace = replace;
         g_pending.platformer = outcome.platformer;
+        g_pending.twoPlayer = outcome.twoPlayer;
         g_pending.hasSpeed = outcome.hasSpeed;
         g_pending.speed = outcome.speed;
         g_pending.hasSong = outcome.hasSong;
@@ -1499,6 +1504,7 @@ protected:
             outcome.colorString = std::move(header.colors);
             outcome.levelName = compiled.levelName;
             outcome.platformer = header.platformer;
+            outcome.twoPlayer = header.twoPlayer;
             outcome.hasSpeed = header.hasSpeed;
             outcome.speed = header.speed;
             outcome.hasSong = header.hasSong;
@@ -1639,6 +1645,8 @@ void applyLevelSettings(LevelEditorLayer* editor, GJGameLevel* level, PendingPla
     if (editor->m_levelSettings) {
         if (job.replace) editor->m_levelSettings->m_platformerMode = job.platformer;
         else if (job.platformer) editor->m_levelSettings->m_platformerMode = true;
+        if (job.replace) editor->m_levelSettings->m_twoPlayerMode = job.twoPlayer;
+        else if (job.twoPlayer) editor->m_levelSettings->m_twoPlayerMode = true;
         if (job.replace && job.hasSpeed && job.speed >= 0 && job.speed <= 4) {
             editor->m_levelSettings->m_startSpeed = static_cast<Speed>(job.speed);
         }
