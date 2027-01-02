@@ -1,0 +1,238 @@
+level "GDC+ Chess" {
+  platformer: true; speed: 1x; bg: #1A120C; ground: #2A1C12;
+}
+let LIGHT = #F0D9B5; let DARK = #B58863; let BORDER = #6B4423;
+let WTILE = #F8F4EC; let WINK = #3A2A1A; let BTILE = #2A2118; let BINK = #F4E6C8;
+let CURSOR = #7CFF6B; let SELECT = #F6E27A; let LAST = #C0392B;
+let HUD = #F4E6C8; let GOLD = #E0B050; let PANEL = #1A130D; let WOOD = #2A1C12;
+fn pal(c) {
+  if c == 1 { return LIGHT; } if c == 2 { return DARK; } if c == 3 { return BORDER; }
+  if c == 4 { return WTILE; } if c == 5 { return BTILE; } if c == 6 { return SELECT; }
+  if c == 7 { return HUD; } if c == 8 { return CURSOR; } if c == 9 { return #6BD5FF; }
+  if c == 10 { return #FFB86B; } if c == 11 { return LAST; } if c == 12 { return GOLD; }
+  if c == 13 { return #8B3A2A; } if c == 14 { return LAST; } if c == 15 { return #2A1A0E; }
+  if c == 16 { return WINK; } if c == 17 { return BINK; } if c == 18 { return #F8E8C8; }
+  if c == 19 { return #D6B98A; } if c == 20 { return #C4A06A; } if c == 21 { return #8A6238; }
+  if c == 22 { return #8A5A30; } if c == 23 { return #D4A24C; } if c == 24 { return #3A2410; }
+  if c == 25 { return #17110C; } if c == 26 { return #1F1710; } if c == 27 { return #5A3818; }
+  if c == 28 { return PANEL; } return WOOD;
+}
+item Z; item idx; item rv; item wv; item cap; item mvr; item okw; item okb; item pw; item pb; item blk;
+item pt; item tt; item okx; item fq; item tq; item lg; item nlg; item aim; item lga; item inck; item wk;
+item bk; item wks; item bks; item sc; item best; item bf; item bt; item ep; item mvf; item mvt; item pc;
+item ckey; item dlt; item K8; item K64; item cur; item cf; item cr; item sel; item sf; item sft;
+item mode; item mt; item lock; item fl; item wchk; item cfail; 
+let ST = 300; let TH = 400; let GL = 1000; let CU = 1800; let SE = 1900; let LM = 2000; let RD = 2100;
+let WR = 2200; let AT = 2300; let TF = 2400; let FR = 2500; let GW = 2600; let PT = 2700; let PF = 2800;
+let THG = 2900; let RTH = 3000; let PV = 3300; let PR = 3500; let LG = 5300;
+let RDT = 7101; let WRT = 7201; let ATT = 7301; let CUT = 7401; let SET = 7501; let LMT = 7601;
+let PTT = 7701; let PFT = 7801; let THT = 7901; let TRT = 8001;
+let T = 0; let H = 0;
+fn at(g) { H = g; T = 0; }
+fn nx() { T = T + 0.1; return T; }
+fn icm(i, c, m, g) { instant_count(at: nx(), item: i, count: c, cmp: m, target: g, group: H); }
+fn ic(i, c, g) { icm(i, c, eq, g); }
+fn sp(g) { iz(Z, g); }
+fn off(g) { instant_count(at: nx(), item: Z, count: 0, target: g, activate: false, group: H); }
+fn pk(i, c) { pickup(at: nx(), item: i, count: c, override: true, group: H); }
+fn pa(i, c) { pickup(at: nx(), item: i, count: c, group: H); }
+fn ie(i, a, b, o) { item_edit(at: nx(), item: i, a: a, b: b, op: o, group: H); }
+fn cp(i, a) { ie(i, a, Z, add); }
+fn ia(i, a) { item_edit(at: nx(), item: i, a: a, b: Z, op: add, assign: add, group: H); }
+fn go(a, root) { cp(idx, a); sp(root); }
+fn iz(i, g) { ic(i, 0, g); }
+fn ip(i, g) { icm(i, 0, gt, g); }
+fn rt(q, c, k) { icm(ST + q, c, lt, 8900 + k); icm(ST + q, c, gt, 8900 + k); }
+fn cb() { item_compare(at: nx(), a: sc, b: best, cmp: gt, true: newb, group: H); }
+fn tr(it, b, lb) { tree(it, b - 1, 1, 0, 64, lb); }
+fn kid(b, k, lo, hi, lb) { if hi - lo == 1 { return lb + lo; } return b + k; }
+fn tree(it, b, k, lo, hi, lb) { let m = (lo + hi) / 2; at(b + k);
+  icm(it, m, lt, kid(b, 2 * k, lo, m, lb)); icm(it, m - 1, gt, kid(b, 2 * k + 1, m, hi, lb));
+  if m - lo > 1 { tree(it, b, 2 * k, lo, m, lb); tree(it, b, 2 * k + 1, m, hi, lb); } }
+fn rel(f, t) { let dx = abs(t % 8 - f % 8); let dy = abs(floor(t / 8) - floor(f / 8));
+  return f != t && (dx == 0 || dy == 0 || dx == dy || dx * dy == 2); }
+fn dg(v, k) { let d = 1; for i in 0..k { d = d * 10; } return floor(v / d) % 10; }
+fn val(c) { return dg(133590, 6 - c % 8); }
+fn code(k) { if k < 6 { return k + 1; } return k + 3; }
+fn okg(s, k) { return !((k == 0 || k == 6) && (s < 8 || s > 55)); }
+fn init(s) { let r = floor(s / 8); if r == 1 { return 1; } if r == 6 { return 9; } if r == 0 { return dg(42356324, 7 - s % 8); } if r == 7 { return dg(42356324, 7 - s % 8) + 8; } return 0; }
+fn pst(c, s) { let f = s % 8; let r = floor(s / 8); let d = floor(abs(f - 3.5)) + floor(abs(r - 3.5)); let p = c % 8; let mid = 0;
+  if f == 3 || f == 4 { mid = 2; } if p == 1 { return (7 - r) * 4 + mid * 3; } if p == 2 { return 12 - 4 * d; } if p == 3 { return 8 - 2 * d; }
+  if p == 4 { if r == 1 { return 10 + mid; } return mid; } if p == 5 { return 4 - d; } if r == 7 && (f <= 2 || f >= 6) { return 10; } if r == 7 { return 0; } return -15; }
+fn tg(x, y, s, r, c, z, g) { tile(x, y, scale: s, rot: r, color: pal(c), z_order: z, group: g, no_touch: true); }
+fn tw(x, y, l, c, s, g) { text(x, y, l, color: pal(c), scale: s, group: g, no_touch: true); }
+fn tl(x, y, s, r, c, z) { tg(x, y, s, r, c, z, 8999); } fn tx(x, y, l, c, s) { tw(x, y, l, c, s, 8999); }
+fn rect(x0, y0, x1, y1, s, ct, cb, z) { let n = floor((x1 - x0) / s + 0.5); let m = floor((y1 - y0) / s + 0.5);
+  for k in 0..n + 1 { tl(x0 + k * s, y1, s, 0, ct, z); tl(x0 + k * s, y0, s, 0, cb, z); }
+  for k in 1..m { tl(x0, y0 + k * s, s, 0, ct, z); tl(x1, y0 + k * s, s, 0, cb, z); } }
+for i in 0..30 { for j in 0..17 { tl(-4 + i, -2.5 + j, 0.72, 45, 25 + (i + j) % 2, -40); } }
+for j in 0..8 { tl(4.5, 5.5, 13 - j * 0.45, 0, 24 + 3 * (j % 2), -30 + j); }
+for j in 0..7 { let d = 0.1 + j * 0.2; let ct = 22; let cb = 3; if j == 0 || j == 6 { ct = 15; cb = 15; } if j == 2 { ct = 23; cb = 23; }
+  rect(0.5 - d, 1.5 - d, 8.5 + d, 9.5 + d, 0.2, ct, cb, -20); }
+fn sq(f, r) { let x = 1 + f; let y = 2 + r; let li = (f + r) % 2; let hi = 20 - 2 * li; let sh = 21 - 2 * li;
+  tl(x, y, 1, 0, 2 - li, -12);
+  for k in 0..4 { let o = k * 0.25 - 0.375; tl(x + o, y + 0.375, 0.25, 0, hi, -11); tl(x - 0.375, y + o, 0.25, 0, hi, -11);
+    tl(x + o, y - 0.375, 0.25, 0, sh, -11); tl(x + 0.375, y + o, 0.25, 0, sh, -11); }
+  for k in 0..3 { tl(x - 0.2 + k * 0.2, y - 0.16 + ((f * 3 + r * 5 + k * 7) % 5) * 0.08, 0.06, 45, sh, -11); } }
+fn p8(i, a, b, c, d, e, f, g, h) { if i < 4 { return pick(i, a, b, c, d); } return pick(i - 4, e, f, g, h); }
+fn fl(i) { return p8(i, "A", "B", "C", "D", "E", "F", "G", "H"); }
+fn rk(i) { return p8(i, "1", "2", "3", "4", "5", "6", "7", "8"); }
+for i in 0..8 { tx(1 + i, 0.9, fl(i), 7, 0.36); tx(1 + i, 10.1, fl(i), 7, 0.36);
+  tx(-0.1, 2 + i, rk(i), 7, 0.36); tx(9.1, 2 + i, rk(i), 7, 0.36);
+  for j in 0..8 { sq(i, j); } }
+fn pick(j, a, b, c, d) { if j == 0 { return a; } if j == 1 { return b; } if j == 2 { return c; } if j == 3 { return d; } return 1333333100000000; }
+fn art(p, j) {
+  if p == 0 { return pick(j, 0000000000011000, 0013310000122100, 0001100000122100, 0012210001222210); }
+  if p == 1 { return pick(j, 0001110000132210, 0122222112312221, 1111222100122221, 0012221001222210); }
+  if p == 2 { return pick(j, 0001100000131100, 0012210001232210, 0122321001222210, 0012210001222210); }
+  if p == 3 { return pick(j, 1101101112111121, 1222222101233210, 0122221001222210, 0123321012222221); }
+  if p == 4 { return pick(j, 0101101013133131, 1232232101222210, 0012210000122100, 0123321012222221); }
+  return pick(j, 0001100000133100, 0001100001122110, 1223322112222221, 0122221001233210); }
+fn pcol(w, d) { if d == 1 { return 16 + w; } if d == 2 { return 4 + w; } return 12 + w; }
+fn glyph(s, k) { let x = 1 + s % 8; let y = 2 + floor(s / 8); let w = floor(k / 6); let g = GL + s * 12 + k;
+  for j in 0..5 { let v = art(k % 6, j);
+    for q in 0..16 { let d = dg(v, 15 - q);
+      if d > 0 { tg(x + (q % 8 - 3.5) * 0.085, y + (4 - 2 * j - floor(q / 8)) * 0.085, 0.095, 0, pcol(w, d), 4 + d, g); } } } }
+fn ring(x, y, c, g, z) { for k in 0..4 { let sx = 1 - 2 * (k % 2); let sy = 1 - 2 * floor(k / 2);
+  tg(x + sx * 0.42, y + sy * 0.42, 0.11, 0, c, z, g); tg(x + sx * 0.31, y + sy * 0.42, 0.11, 0, c, z, g); tg(x + sx * 0.42, y + sy * 0.31, 0.11, 0, c, z, g); } }
+for s in 0..64 { for k in 0..12 { if okg(s, k) { glyph(s, k); } }
+  let x = 1 + s % 8; let y = 2 + floor(s / 8); ring(x, y, 8, CU + s, 9); ring(x, y, 6, SE + s, 8);
+  for k in 0..4 { tg(x + (k % 2 - 0.5) * 0.7, y + (floor(k / 2) - 0.5) * 0.7, 0.12, 45, 14, 2, LM + s); } }
+group cam {} group tW {} group tT {} group tWW {} group tBW {} group tD {} group tWC {} group tBC {} group tX {} group hud0 {} group hud1 {} group hud2 {}
+for i in 0..10 { for j in 0..9 { tl(11 + i, 1.5 + j, 1, 0, 28, -14); } }
+rect(10.4, 0.9, 20.6, 10.1, 0.2, 23, 27, -13); rect(10.6, 1.1, 20.4, 9.9, 0.2, 3, 15, -13);
+tg(15.5, 5.5, 0.05, 0, 28, -50, cam);
+tx(15.5, 9.4, "GDC+ CHESS", 12, 0.55);
+tx(15.5, 8.8, "YOU = WHITE   vs   BLACK = BOT", 7, 0.34);
+tw(15.5, 8, "YOUR TURN", 8, 0.45, tW);
+tw(15.5, 8, "BOT TURN", 10, 0.45, tT);
+tw(15.5, 8, "YOU WIN!", 8, 0.45, tWW);
+tw(15.5, 8, "BOT WINS", 11, 0.45, tBW);
+tw(15.5, 8.55, "CHECKMATE", 11, 0.36, tBW);
+tw(15.5, 8, "STALEMATE", 9, 0.45, tD);
+tw(15.5, 8, "CHECKMATE", 11, 0.45, tWW);
+tw(15.5, 7.3, "CHECK!", 11, 0.4, tWC);
+tw(15.5, 7.3, "CHECK!", 9, 0.4, tBC);
+tw(15.5, 6.6, "ILLEGAL MOVE", 11, 0.42, tX);
+tw(15.5, 5.9, "LEFT / RIGHT = CURSOR", 6, 0.38, hud0);
+tw(15.5, 5.9, "JUMP = SELECT, JUMP = PLAY", 9, 0.38, hud1);
+tw(15.5, 5.9, "JUMP AGAIN TO PLAY THE MOVE", 8, 0.38, hud2);
+tx(15.5, 4.8, "LEFT / RIGHT MOVE THE CURSOR OVER 64 SQUARES", 7, 0.3);
+tx(15.5, 4.1, "JUMP SELECTS A WHITE PIECE, JUMP PLAYS", 7, 0.3);
+tx(15.5, 3.4, "CASTLE, EN PASSANT, PROMOTION, NO MOVE INTO CHECK", 7, 0.3);
+fn pwn(s, t, c, g) { cp(pt, ST + t); ic(s, c, g); }
+fn pair(f, t, P) { let dx = t % 8 - f % 8; let fy = floor(f / 8); let dy = floor(t / 8) - fy; let n = max(abs(dx), abs(dy)); let s = ST + f; at(P);
+  pk(pw, 0); pk(pb, 0);
+  if abs(dx * dy) == 2 { ic(s, 2, setpw); ic(s, 10, setpb); } else {
+    if n > 1 { pk(blk, 0); for k in 1..n { ia(blk, s + k * (dx / n + 8 * dy / n)); } }
+    let c = 3; if dx == 0 || dy == 0 { c = 4; }
+    ic(s, c, setpw); ic(s, 5, setpw); ic(s, c + 8, setpb); ic(s, 13, setpb);
+    if n == 1 { ic(s, 6, setpw); ic(s, 14, setpb); }
+    if dx == 0 && (dy == 1 || (dy == 2 && fy == 1)) { pwn(s, t, 1, wpf); } if dx == 0 && (dy == -1 || (dy == -2 && fy == 6)) { pwn(s, t, 9, bpf); }
+    if abs(dx) == 1 && dy == 1 { pwn(s, t, 1, wpc); } if abs(dx) == 1 && dy == -1 { pwn(s, t, 9, bpc); }
+    if n > 1 { ip(blk, zp); } }
+  ia(okw, pw); ia(okb, pb); }
+fn leg(f, t, P, L) { at(L); let dx = abs(t % 8 - f % 8); let fy = floor(f / 8);
+  pk(okw, 0); pk(okb, 0); sp(P); cp(tt, ST + t); ip(tt, occ);
+  ie(okx, okw, okb, add); pk(fq, f); pk(tq, t); ip(okx, mk);
+  if f % 56 == 4 && abs(t - f) == 2 { ic(ST + f, 6 + 8 * floor(f / 56), pick(floor(f / 28) + floor((f - t + 2) / 4), cwk, cwq, cbk, cbq)); }
+  if dx == 1 && fy == 4 && t > f { ic(ep, t, epw); } if dx == 1 && fy == 3 && t < f { ic(ep, t, epb); } }
+for s in 0..64 { at(AT + s); pk(okw, 0); pk(okb, 0); }
+let p = 0;
+for f in 0..64 { for t in 0..64 { if rel(f, t) { pair(f, t, PR + p); leg(f, t, PR + p, LG + p);
+  at(AT + t); T = 1 + f / 99; sp(PR + p); at(FR + f); T = t / 99; sp(LG + p); at(TF + f); T = t / 99; ic(cur, t, LG + p); p = p + 1; } } }
+for s in 0..64 { at(RD + s); cp(rv, ST + s); at(WR + s); cp(ST + s, wv); at(GW + s); icm(ST + s, 7, lt, FR + s);
+  at(THG + s); sp(AT + s); cp(TH + s, okw); at(RTH + s); cp(rv, TH + s);
+  at(PT + s); for c in 9..15 { if c < 15 { ic(mvr, c, PV + pst(c, s)); } }
+  at(PF + s); for c in 9..15 { if c < 15 { ic(mvr, c, PV - pst(c, s)); } } }
+fn used(v) { if v == 15 || v == 80 { return true; } for c in 1..7 { let w = val(c); if v == 10 * w || v == -10 * w || v == 4 * w || v == 8 * w { return true; }
+  for s in 0..64 { if abs(v) == abs(pst(c + 8, s)) { return true; } } } return false; }
+for v in -100..101 { if used(v) { at(PV + v); pa(sc, v); } }
+tr(idx, RDT, RD); tr(idx, WRT, WR); tr(idx, ATT, AT);
+tr(cur, CUT, CU); tr(sel, SET, SE); tr(idx, LMT, LM);
+tr(idx, PTT, PT); tr(idx, PFT, PF); tr(idx, THT, RTH); tr(sel, TRT, TF);
+for k in 0..6 { at(8900 + k); pk(470 + k, 1); }
+at(8999);
+group setpw { pk(pw, 1); } group setpb { pk(pb, 1); } group zp { pk(pw, 0); pk(pb, 0); }
+group wpf { iz(pt, setpw); } group wpc { icm(pt, 8, gt, setpw); } group bpf { iz(pt, setpb); }
+group bpc { icm(pt, 7, lt, bpc2); } group bpc2 { ip(pt, setpb); }
+group occ { icm(tt, 7, lt, zw); icm(tt, 8, gt, zb); } group zw { pk(okw, 0); } group zb { pk(okb, 0); }
+group mk { pk(lg, 0); go(tq, RDT); cp(cap, rv); go(fq, RDT); cp(mvr, rv);
+  cp(wv, mvr); go(tq, WRT); pk(wv, 0); go(fq, WRT); cp(wks, wk); cp(bks, bk);
+  ic(mvr, 6, mkw); ic(mvr, 14, mkb); icm(mvr, 7, lt, safew); icm(mvr, 8, gt, safeb); iz(inck, setlg);
+  ie(lga, lg, aim, mul); ip(lga, score);
+  cp(wv, mvr); go(fq, WRT); cp(wv, cap); go(tq, WRT); cp(wk, wks); cp(bk, bks); }
+group mkw { cp(wk, tq); } group mkb { cp(bk, tq); }
+group safew { go(wk, ATT); cp(inck, okb); } group safeb { go(bk, ATT); cp(inck, okw); }
+group setlg { pk(lg, 1); pa(nlg, 1); }
+group score { pk(sc, 0); for c in 1..7 { ic(cap, c, PV + 10 * val(c)); }
+  go(tq, PTT); go(fq, PFT); go(fq, THT); ip(rv, esc); ic(mvr, 9, prb);
+  go(tq, ATT); ip(okw, hang); go(wk, ATT); ip(okb, PV + 15);
+  cb(); }
+fn bonus(m) { for c in 9..15 { if c < 15 { ic(mvr, c, PV + m * val(c)); } } }
+group hang { bonus(-10); ip(okb, defd); } group defd { bonus(4); } group esc { bonus(8); }
+group prb { icm(tq, 8, lt, PV + 80); } group newb { cp(best, sc); cp(bf, fq); cp(bt, tq); }
+fn castle(kq, km, rm, rq, rc, d, ps, pc_, ak, ok) { pk(cfail, 0); ip(km, cfl); ip(rm, cfl);
+  icm(ST + rq, rc, lt, cfl); icm(ST + rq, rc, gt, cfl); for k in 0..abs(rq - kq) - 1 { icm(ST + kq + d * (k + 1), 0, gt, cfl); }
+  for k in 0..3 { sp(AT + kq + d * k); ip(ak, cfl); } for k in 0..4 { ic(ST + ps + k, pc_, cfl); } iz(cfail, ok); }
+group cfl { pa(cfail, 1); }
+group cwk { castle(4, 470, 471, 7, 4, 1, 12, 9, okb, setlg); } group cwq { castle(4, 470, 472, 0, 4, -1, 9, 9, okb, setlg); }
+group cbk { castle(60, 473, 474, 63, 12, 1, 52, 1, okw, casb); } group cbq { castle(60, 473, 475, 56, 12, -1, 49, 1, okw, casb); }
+group casb { sp(setlg); ip(aim, cassc); }
+group cassc { pk(sc, 25); cb(); }
+fn epm(me, foe, o, kg, ak) { pk(lg, 0); pk(wv, me); go(tq, WRT); pk(wv, 0); go(fq, WRT);
+  ie(idx, tq, K8, o); sp(WRT); go(kg, ATT); cp(inck, ak); iz(inck, setlg);
+  pk(cap, foe); pk(mvr, me); ie(lga, lg, aim, mul); ip(lga, score);
+  pk(wv, 0); go(tq, WRT); pk(wv, me); go(fq, WRT); pk(wv, foe); ie(idx, tq, K8, o); sp(WRT); }
+group epw { go(fq, RDT); ic(rv, 1, epmw); } group epb { go(fq, RDT); ic(rv, 9, epmb); }
+group epmw { epm(1, 9, sub, wk, okb); } group epmb { epm(9, 1, add, bk, okw); }
+group apply { go(mvf, RDT); cp(pc, rv); item_compare(at: nx(), a: mvt, b: ep, cmp: eq, true: epc, group: H);
+  ie(ckey, mvf, K64, mul); ia(ckey, mvt); ic(pc, 6, crw); ic(pc, 14, crb);
+  ic(pc, 6, awk); ic(pc, 14, abk); pk(ep, 99); ie(dlt, mvt, mvf, sub);
+  ic(pc, 1, eps1); ic(pc, 9, eps2); ic(pc, 1, prw); ic(pc, 9, prk);
+  cp(wv, pc); go(mvt, WRT); pk(wv, 0); go(mvf, WRT);
+  rt(4, 6, 0); rt(7, 4, 1); rt(0, 4, 2); rt(60, 14, 3); rt(63, 12, 4); rt(56, 12, 5);
+  sp(rf); sp(lms); }
+group epc { pk(wv, 0); ic(pc, 1, epcw); ic(pc, 9, epcb); }
+group epcw { ie(idx, mvt, K8, sub); sp(WRT); } group epcb { ie(idx, mvt, K8, add); sp(WRT); }
+group crw { ic(ckey, 262, cr1); ic(ckey, 258, cr2); } group crb { ic(ckey, 3902, cr3); ic(ckey, 3898, cr4); }
+group cr1 { pk(ST + 7, 0); pk(ST + 5, 4); } group cr2 { pk(ST + 0, 0); pk(ST + 3, 4); }
+group cr3 { pk(ST + 63, 0); pk(ST + 61, 12); } group cr4 { pk(ST + 56, 0); pk(ST + 59, 12); }
+group awk { cp(wk, mvt); } group abk { cp(bk, mvt); }
+group eps1 { ic(dlt, 16, eps1b); } group eps1b { ie(ep, mvf, K8, add); }
+group eps2 { ic(dlt, -16, eps2b); } group eps2b { ie(ep, mvf, K8, sub); }
+group prw { icm(mvt, 55, gt, prw2); } group prw2 { pk(pc, 5); }
+group prk { icm(mvt, 8, lt, prk2); } group prk2 { pk(pc, 13); }
+group rf { for s in 0..64 { for k in 0..12 { if okg(s, k) { off(GL + s * 12 + k); } } }
+  for s in 0..64 { for k in 0..12 { if okg(s, k) { ic(ST + s, code(k), GL + s * 12 + k); } } } }
+group lms { for s in 0..64 { off(LM + s); } go(mvf, LMT); go(mvt, LMT); }
+group cs { for s in 0..64 { off(CU + s); } sp(CUT); }
+group sh { for s in 0..64 { off(SE + s); } }
+group stat { off(tW); off(tT); off(tWW); off(tBW); off(tD); off(tWC); off(tBC); off(tX); }
+group in_l { iz(lock, hl); } group in_r { iz(lock, hr); } group in_j { iz(lock, hj); }
+group hl { pa(cur, -1); icm(cur, 0, lt, cwrap0); sp(cs); }
+group hr { pa(cur, 1); icm(cur, 63, gt, cwrap1); sp(cs); }
+group cwrap0 { pk(cur, 63); sp(cs); } group cwrap1 { pk(cur, 0); sp(cs); }
+group hj { cp(sft, sf); iz(sft, asel); ic(sft, 1, atry); }
+group asel { pk(fl, 0); go(cur, RDT); ip(rv, asel2); iz(fl, bad); }
+group asel2 { icm(rv, 7, lt, dosel); icm(rv, 6, gt, bad); }
+group dosel { pk(fl, 1); cp(sel, cur); pk(sf, 1); sp(sh); sp(SET); }
+group atry { pk(lg, 0); pk(aim, 0); sp(TRT); ip(lg, wmove); iz(lg, bad); }
+group bad { pk(sf, 0); sp(sh); sp(stat); sp(tX); shake(at: nx(), strength: 1, interval: 0.03, time: 0.2); spawn(at: nx(), group: badoff, delay: 0.9); }
+group badoff { off(tX); sp(tW); ip(wchk, tWC); }
+group wmove { cp(mvf, sel); cp(mvt, cur); pk(sf, 0); sp(sh); sp(apply); pk(lock, 1);
+  go(bk, ATT); sp(stat); sp(tT); ip(okw, tBC); spawn(at: nx(), group: ai, delay: 0.25); }
+group ai { pk(aim, 1); pk(nlg, 0); pk(best, -99999); for s in 0..64 { icm(ST + s, 8, gt, THG + s); }
+  for f in 0..64 { icm(ST + f, 8, gt, FR + f); } pk(aim, 0); sp(stat); iz(nlg, bnone); ip(nlg, bmove); }
+group bnone { go(bk, ATT); ip(okw, tWW); iz(okw, tD); }
+group bmove { cp(mvf, bf); cp(mvt, bt); sp(apply); pk(nlg, 0);
+  for f in 0..64 { icm(ST + f, 0, gt, GW + f); } go(wk, ATT); cp(wchk, okb);
+  iz(nlg, wnone); ip(nlg, wturn); }
+group wnone { ip(wchk, tBW); iz(wchk, tD); }
+group wturn { pk(lock, 0); sp(stat); sp(tW); ip(wchk, tWC); }
+group boot { hide_player(at: nx()); camera_static(at: nx(), target: cam, time: 0); camera_zoom(at: nx(), zoom: 0.7, time: 0);
+  event(at: nx(), on: left_down, group: in_l); event(at: nx(), on: right_down, group: in_r); event(at: nx(), on: jump_down, group: in_j);
+  pk(K8, 8); pk(K64, 64); for s in 0..64 { pk(ST + s, init(s)); } pk(wk, 4); pk(bk, 60); pk(ep, 99);
+  pk(cur, 12); pk(sel, 0); pk(sf, 0); pk(lock, 0); pk(wchk, 0); sp(rf); sp(cs); sp(sh);
+  for s in 0..64 { off(LM + s); } sp(stat); off(tX); off(hud1); off(hud2); sp(tW); sp(hud0); }
+spawn(at: 0, group: boot);

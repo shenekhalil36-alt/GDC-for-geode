@@ -1,0 +1,137 @@
+level "Neon Night City" {
+  speed: 1x;
+  bg: #070B1A;
+  ground: #12182E;
+  line: #3DFFF3;
+}
+let SKY = #4AA8FF;
+let NEON = #FF2BD6;
+let MINT = #3DFFF3;
+let GOLD = #FFD166;
+let DUSK = #1B2450;
+let GLASS = #243066;
+let ROAD = #0C1228;
+let LAMP = #F4F7FF;
+fn groundrun(x0, x1) { for x in x0..x1 { block(x, 0, color: ROAD, detail: DUSK); } }
+fn tower(x, h, body, lit) {
+  for y in 1..h { tile(x, y, color: body, detail: GLASS, no_touch: true, z_order: -8); }
+  tile(x, h, color: lit, detail: LAMP, blending: true, no_touch: true, z_order: -6);
+}
+fn windowcol(x, h, c) {
+  for y in 2..h { if y % 2 == 0 { tile(x, y, scale: 0.35, color: c, blending: true, no_touch: true, z_order: -5); } }
+}
+fn lamp(x) {
+  tile(x, 1, scale: 0.18, color: GOLD, no_touch: true, z_order: 2);
+  tile(x, 2, scale: 0.28, color: GOLD, blending: true, glow: true, no_touch: true, z_order: 3);
+}
+groundrun(0, 18);
+groundrun(21, 34);
+groundrun(38, 52);
+groundrun(56, 78);
+for x in 0..78 { tile(x, -1, color: DUSK, detail: ROAD, no_touch: true, z_order: -12); }
+for i in 0..16 {
+  let x = i * 5;
+  let h = 4 + (i * 3) % 6;
+  tower(x, h, DUSK, NEON);
+  windowcol(x, h, SKY);
+  tower(x + 2, h - 1, GLASS, MINT);
+  windowcol(x + 2, h - 1, GOLD);
+}
+for x in 0..78 { if x % 6 == 0 { lamp(x); } }
+for i in 0..12 { tile(2 + i * 6, 8, scale: 0.55, color: SKY, detail: MINT, no_touch: true, z_order: -15); }
+group signs {
+  text(6, 6, "NEON", color: NEON, scale: 0.7, no_touch: true);
+  text(28, 7, "NIGHT", color: MINT, scale: 0.7, no_touch: true);
+  text(48, 6, "CITY", color: GOLD, scale: 0.7, no_touch: true);
+  text(70, 7, "GDC+", color: SKY, scale: 0.7, no_touch: true);
+}
+group clouds {
+  tile(8, 9, scale: 1.4, color: #4AA8FF80, no_touch: true, z_order: -18);
+  tile(22, 10, scale: 1.6, color: #FF2BD680, no_touch: true, z_order: -18);
+  tile(40, 9, scale: 1.5, color: #3DFFF380, no_touch: true, z_order: -18);
+  tile(60, 10, scale: 1.7, color: #4AA8FF80, no_touch: true, z_order: -18);
+}
+group spinner {
+  tile(18, 5, scale: 0.7, rot: 45, color: NEON, blending: true, no_touch: true, z_order: 1);
+  tile(36, 5, scale: 0.7, rot: 45, color: MINT, blending: true, no_touch: true, z_order: 1);
+  tile(54, 5, scale: 0.7, rot: 45, color: GOLD, blending: true, no_touch: true, z_order: 1);
+}
+spike(10, 1);
+spike(11, 1);
+block(14, 1, color: GLASS, detail: MINT);
+block(15, 1, color: GLASS, detail: MINT);
+block(15, 2, color: GLASS, detail: SKY);
+spike(16, 1);
+block(18, 1);
+block(19, 1);
+block(19, 2);
+block(20, 2);
+spike(24, 1);
+spike(25, 1);
+block(27, 1, color: DUSK, detail: NEON);
+block(28, 2, color: DUSK, detail: NEON);
+block(29, 3, color: DUSK, detail: MINT);
+spike(31, 1);
+block(33, 1);
+block(34, 1);
+block(35, 2);
+block(36, 2);
+block(37, 1);
+spike(41, 1);
+spike(42, 1);
+spike(43, 1);
+block(45, 1, color: GLASS, detail: GOLD);
+block(46, 1, color: GLASS, detail: GOLD);
+block(46, 2, color: GLASS, detail: NEON);
+block(47, 2, color: GLASS, detail: NEON);
+block(48, 3, color: GLASS, detail: MINT);
+spike(50, 1);
+block(53, 1);
+block(54, 2);
+block(55, 2);
+spike(58, 1);
+spike(59, 1);
+block(61, 1, color: DUSK, detail: SKY);
+block(62, 1, color: DUSK, detail: SKY);
+block(63, 2, color: DUSK, detail: MINT);
+spike(65, 1);
+block(67, 1);
+block(68, 2);
+block(69, 3);
+block(70, 3);
+spike(72, 1);
+spike(73, 1);
+block(75, 1, color: NEON, detail: GOLD, blending: true);
+block(76, 1, color: MINT, detail: SKY, blending: true);
+block(77, 1, color: GOLD, detail: NEON, blending: true);
+text(76, 4, "FINISH", color: LAMP, scale: 0.8, no_touch: true);
+color_trigger(at: 0, channel: bg, color: #070B1A, time: 0);
+colour_trigger(at: 18, channel: bg, colour: #12081F, time: 1.2);
+color_trigger(at: 36, channel: bg, color: #081428, time: 1.2);
+color_trigger(at: 54, channel: bg, color: #1A0A18, time: 1.2);
+color_trigger(at: 70, channel: bg, color: #070B1A, time: 1);
+color_trigger(at: 18, channel: ground, color: #1A1030, time: 1.2);
+color_trigger(at: 36, channel: ground, color: #102038, time: 1.2);
+color_trigger(at: 54, channel: ground, color: #241018, time: 1.2);
+pulse(at: 8, target: signs, color: NEON, fadeIn: 0.1, hold: 0.2, fadeOut: 0.4);
+pulse(at: 28, target: signs, color: MINT, fadeIn: 0.1, hold: 0.2, fadeOut: 0.4);
+pulse(at: 48, target: signs, color: GOLD, fadeIn: 0.1, hold: 0.2, fadeOut: 0.4);
+pulse(at: 70, target: signs, color: SKY, fadeIn: 0.1, hold: 0.3, fadeOut: 0.5);
+move(at: 4, group: clouds, dx: 2, dy: 0.3, time: 3, ease: sineInOut);
+move(at: 20, group: clouds, dx: -2, dy: -0.3, time: 3, ease: sineInOut);
+move(at: 40, group: clouds, dx: 2, dy: 0.2, time: 3, ease: sineInOut);
+move(at: 58, group: clouds, dx: -1.5, dy: 0, time: 2.5, ease: sineInOut);
+rotate(at: 6, group: spinner, deg: 180, time: 2);
+rotate(at: 22, group: spinner, deg: 180, time: 2);
+rotate(at: 38, group: spinner, deg: 180, time: 2);
+rotate(at: 56, group: spinner, deg: 180, time: 2);
+alpha(at: 12, group: clouds, opacity: 0.45, time: 1.2);
+alpha(at: 30, group: clouds, opacity: 0.85, time: 1.2);
+alpha(at: 50, group: clouds, opacity: 0.4, time: 1.2);
+alpha(at: 68, group: clouds, opacity: 1, time: 1);
+camera_zoom(at: 0, zoom: 1, time: 0);
+camera_zoom(at: 16, zoom: 1.12, time: 1);
+camera_zoom(at: 34, zoom: 0.92, time: 1);
+camera_zoom(at: 52, zoom: 1.08, time: 1);
+camera_zoom(at: 70, zoom: 1, time: 1);
+shake(at: 42, strength: 1.4, interval: 0.04, time: 0.35);

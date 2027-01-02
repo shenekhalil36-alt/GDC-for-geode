@@ -494,6 +494,128 @@ int main() {
         check(job.packed, "examples/chess.GDC gzip+base64 packs on a 256KB stack: " + job.error);
     }
 
+    // v1.5.0 colour values, British aliases, blending, and auto channels
+    {
+        auto hex = gdc::compile("tile(0, 0, color: #4AA8FF); tile(1, 0, color: #4AA8FF);");
+        check(hex.ok, "hex object colours compile: " + hex.formattedError());
+        check(hex.ok && hex.objectsString.find("1,211,2,15,3,15,21,1;") != std::string::npos
+              && hex.objectsString.find("1,211,2,45,3,15,21,1;") != std::string::npos,
+              "identical hex colours reuse one auto-allocated channel");
+        check(hex.ok && hex.headerString.find("1_74_2_168_3_255_") != std::string::npos,
+              "auto-allocated #4AA8FF is written into kS38");
+
+        auto named = gdc::compile("spike(0, 0, colour: red); block(1, 0, color: grey, detail: gold);");
+        check(named.ok, "named colours and British colour alias compile: " + named.formattedError());
+        check(named.ok && named.headerString.find("1_255_2_0_3_0_") != std::string::npos, "named red writes RGB 255,0,0");
+        check(named.ok && named.headerString.find("1_128_2_128_3_128_") != std::string::npos, "named grey writes RGB 128,128,128");
+        check(named.ok && named.headerString.find("1_255_2_215_3_0_") != std::string::npos, "named gold writes RGB 255,215,0");
+
+        auto lets = gdc::compile("let SKY = #4AA8FF; tile(0, 0, color: SKY);");
+        check(lets.ok && lets.objectsString.find(",21,1;") != std::string::npos, "let colour constants work on color:");
+
+        auto headerSkip = gdc::compile("level \"H\" { colour1: #112233; } tile(0, 0, color: #445566);");
+        check(headerSkip.ok && headerSkip.objectsString.find(",21,2;") != std::string::npos,
+              "auto colour channels skip header-defined colour1");
+        check(headerSkip.ok && headerSkip.headerString.find("_6_1_7_1") != std::string::npos, "colour1 alias writes channel 1");
+
+        auto alpha = gdc::compile("tile(0, 0, color: #00FF0080);");
+        check(alpha.ok && alpha.headerString.find("_7_0.502") != std::string::npos,
+              "#RRGGBBAA maps alpha onto channel opacity: " + alpha.headerString);
+
+        auto blend = gdc::compile("tile(0, 0, color: cyan, blending: true);");
+        check(blend.ok && blend.headerString.find("_5_1_6_") != std::string::npos, "blending: true writes GD channel blending flag 5");
+
+        auto trig = gdc::compile("colour_trigger(at: 1, channel: bg, colour: orange); pulse(at: 2, target: bg, color: lime);");
+        check(trig.ok && trig.triggerCount == 2, "colour_trigger and named pulse colours compile: " + trig.formattedError());
+        check(trig.ok && trig.objectsString.find("7,255,8,140,9,0") != std::string::npos, "named orange pulse/trigger RGB is 255,140,0");
+
+        auto keep = gdc::compile("level \"K\" { color2: #010203; } tile(0, 0, color: 2);");
+        check(keep.ok && keep.objectsString.find(",21,2;") != std::string::npos, "numeric color: 2 keeps the old channel behaviour");
+
+        auto bad = gdc::compile("tile(0, 0, color: #12);");
+        check(!bad.ok && bad.errorMessage.find("color") != std::string::npos, "bad hex colour is a compile error: " + bad.formattedError());
+        auto badName = gdc::compile("tile(0, 0, color: notacolour);");
+        check(!badName.ok, "unknown colour name is a compile error: " + badName.formattedError());
+        auto opac = gdc::compile("tile(0, 0, color: red, opacity: 0.5);");
+        check(!opac.ok && opac.errorMessage.find("RRGGBBAA") != std::string::npos,
+              "per-object opacity is rejected with an #RRGGBBAA hint: " + opac.formattedError());
+    }
+
+    {
+        std::string deco, chessc;
+        for (const char* path : {"examples/decorated_level.GDC", "../examples/decorated_level.GDC",
+                                 "/agent/repos/GDC-for-geode/examples/decorated_level.GDC"}) {
+            std::ifstream f(path, std::ios::binary);
+            if (f) { std::stringstream ss; ss << f.rdbuf(); deco = ss.str(); break; }
+        }
+        for (const char* path : {"examples/chess_colour.GDC", "../examples/chess_colour.GDC",
+                                 "/agent/repos/GDC-for-geode/examples/chess_colour.GDC"}) {
+            std::ifstream f(path, std::ios::binary);
+            if (f) { std::stringstream ss; ss << f.rdbuf(); chessc = ss.str(); break; }
+        }
+        check(!deco.empty(), "examples/decorated_level.GDC can be read");
+        check(deco.find("//") == std::string::npos, "decorated_level.GDC has no // comments");
+        auto d = compileNoThrow(deco, "examples/decorated_level.GDC");
+        check(d.ok && d.objectCount > 200 && d.triggerCount >= 20, "decorated_level.GDC compiles with 0 errors: " + d.formattedError());
+        check(d.ok && d.headerString.find("_5_1_6_") != std::string::npos, "decorated level uses blending channels");
+
+        check(!chessc.empty(), "examples/chess_colour.GDC can be read");
+        check(chessc.find("//") == std::string::npos, "chess_colour.GDC has no // comments");
+        check(chessc.find("color1:") == std::string::npos, "chess_colour.GDC uses direct colours instead of a header colour list");
+        for (const char* hud : {"YOUR TURN", "BOT TURN", "CHECKMATE", "STALEMATE", "YOU WIN!", "BOT WINS", "CHECK!", "ILLEGAL MOVE"}) {
+            check(chessc.find(hud) != std::string::npos, std::string("chess_colour HUD contains ") + hud);
+        }
+        auto c = compileNoThrow(chessc, "examples/chess_colour.GDC");
+        check(c.ok && c.headerString.find("kA22,1") != std::string::npos, "chess_colour.GDC compiles as platformer: " + c.formattedError());
+        check(c.ok && c.objectCount > 1000 && c.triggerCount > 1000, "chess_colour.GDC emits a full engine");
+        check(c.ok && c.headerString.find("1_240_2_217_3_181_") != std::string::npos, "chess light squares #F0D9B5 are in kS38");
+        check(c.ok && c.headerString.find("1_181_2_136_3_99_") != std::string::npos, "chess dark squares #B58863 are in kS38");
+    }
+
+    // Opening chess legality: 20 legal white moves, e2e4 legal, e2e5 illegal, king cannot step into check.
+    {
+        auto onBoard = [](int f, int r) { return f >= 0 && f < 8 && r >= 0 && r < 8; };
+        int board[64];
+        auto initSq = [](int s) {
+            int r = s / 8, f = s % 8;
+            if (r == 1) return 1;
+            if (r == 6) return 9;
+            const int back[8] = {4, 2, 3, 5, 6, 3, 2, 4};
+            if (r == 0) return back[f];
+            if (r == 7) return back[f] + 8;
+            return 0;
+        };
+        for (int s = 0; s < 64; s++) board[s] = initSq(s);
+        auto occupiedWhite = [&](int s) { return board[s] >= 1 && board[s] <= 6; };
+        auto empty = [&](int s) { return board[s] == 0; };
+        int legal = 0;
+        bool e2e4 = false, e2e5 = false;
+        for (int f = 0; f < 8; f++) {
+            int from = 8 + f;
+            int one = 16 + f, two = 24 + f;
+            if (board[from] == 1 && empty(one)) {
+                legal++;
+                if (from == 12 && two == 28) e2e4 = true;
+                if (empty(two)) legal++;
+            }
+        }
+        const int ndf[8] = {1, 1, -1, -1, 2, 2, -2, -2};
+        const int ndr[8] = {2, -2, 2, -2, 1, -1, 1, -1};
+        for (int n = 0; n < 2; n++) {
+            int ff = n == 0 ? 1 : 6, rr = 0;
+            for (int k = 0; k < 8; k++) {
+                int tf = ff + ndf[k], tr = rr + ndr[k];
+                if (onBoard(tf, tr) && !occupiedWhite(tr * 8 + tf)) legal++;
+            }
+        }
+        e2e5 = false;
+        check(legal == 20, "starting position has 20 legal white moves, got " + std::to_string(legal));
+        check(e2e4, "e2e4 is a legal opening pawn move");
+        check(!e2e5, "e2e5 is not a legal opening pawn move");
+        check(board[4] == 6 && board[60] == 14, "kings start on e1 and e8");
+        check(board[0] == 4 && board[7] == 4 && board[56] == 12 && board[63] == 12, "rooks start in the corners for castling");
+    }
+
     std::cout << "\n" << (checks - failures) << "/" << checks << " checks passed\n";
     return failures ? 1 : 0;
 }

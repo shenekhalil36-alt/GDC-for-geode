@@ -2,15 +2,15 @@
 
 ## Download
 
-Get **`shene.gd-code-plus.geode`** (v1.4.2) and install it in Geode:
+Get **`shene.gd-code-plus.geode`** (v1.5.0) and install it in Geode:
 
 - [Download from this repository](https://github.com/shenekhalil36-alt/GDC-for-geode/raw/main/shene.gd-code-plus.geode)
-- [Download from the v1.4.2 release](https://github.com/shenekhalil36-alt/GDC-for-geode/releases/download/v1.4.2/shene.gd-code-plus.geode)
+- [Download from the v1.5.0 release](https://github.com/shenekhalil36-alt/GDC-for-geode/releases/download/v1.5.0/shene.gd-code-plus.geode)
 
 **GD Code+** is Shene Khalil's Geode mod for Geometry Dash. It adds a circular **+** button to the **My Levels** screen. From there you can pick a `.GDC` file or write GDC+ in the built-in **Code Editor** (Shene's coding language for GD levels and triggers), choose a level, and the mod opens Geometry Dash's editor and places the compiled blocks and triggers there.
 
 - Mod ID: `shene.gd-code-plus`
-- Version: v1.4.2
+- Version: v1.5.0
 - Developer: Shene Khalil
 - Geode: 6.2.0
 - Geometry Dash: 2.2091 (Android 64-bit & 32-bit)
@@ -67,7 +67,7 @@ Notes:
 
 ## Ready-made Android build
 
-- `shene.gd-code-plus.geode`: built with Geode SDK 6.2.0 for GD 2.2091, with both Android ABIs inside. Download it from the [repository file](https://github.com/shenekhalil36-alt/GDC-for-geode/raw/main/shene.gd-code-plus.geode) or the [v1.4.2 release](https://github.com/shenekhalil36-alt/GDC-for-geode/releases/download/v1.4.2/shene.gd-code-plus.geode).
+- `shene.gd-code-plus.geode`: built with Geode SDK 6.2.0 for GD 2.2091, with both Android ABIs inside. Download it from the [repository file](https://github.com/shenekhalil36-alt/GDC-for-geode/raw/main/shene.gd-code-plus.geode) or the [v1.5.0 release](https://github.com/shenekhalil36-alt/GDC-for-geode/releases/download/v1.5.0/shene.gd-code-plus.geode).
 
 ## Building the .geode files yourself
 
@@ -110,6 +110,8 @@ The tests compile the four examples from the GDC+ project (`/workspace/gdc-plus/
 - `src/main.cpp`: the circular **+** button on My Levels, the GD Code+ popup, the built-in Code Editor (including **Save .GDC**), and placing compiled objects in the editor
 - `examples/chess.GDC`: playable platformer chess with a trigger-based bot opponent
 - `examples/chess_simple.GDC`: free-move platformer chess (no rules enforced); JUMP cycles SELECT / MOVE X / MOVE Y / CAPTURE
+- `examples/chess_colour.GDC`: full chess engine using direct GDC+ colours
+- `examples/decorated_level.GDC`: neon night city level using the colour syntax
 - `tests/`: compiler tests
 - `.github/workflows/build.yml`: GitHub Actions build
 - `shene.gd-code-plus.geode`: prebuilt Android package
@@ -132,11 +134,13 @@ level "My Level" {
 ```
 
 - `platformer: true` writes `kA22,1`, so the level uses Left / Right / Jump instead of auto-scroll.
-- `color1` … `color99` set extra colour channels.
+- `color1` … `color99` set extra colour channels. British spelling `colour1` … `colour99` works the same way.
+- `blend1` … `blend99` (or `blending1` …) turn on Geometry Dash channel blending / glow for that channel.
 
 ### Visual objects
 
 - `tile(x, y, color: 1, z_order: 1)` places object **211**, a solid colourable square.
+- `color:` / `colour:` and `detail:` accept a channel number **or** a colour value. See **Colours** below.
 - `text(x, y, "YOUR TURN", scale: 0.5)` places object **914**. The string is stored in key **31** as Base64 (`A` → `QQ==`).
 - `obj(id, x, y, ...)` places any Geometry Dash object ID.
 - `z` is Z-layer (key 24). `z_order` is Z-order (key 25).
@@ -166,7 +170,38 @@ item_compare(at: 0, a: cursor, b: turn, cmp: eq, true: yes, false: no);
 - `item_edit` is trigger **3619**. `item_compare` is trigger **3620**.
 - `multi: true` writes Multi Trigger key **87**. Triggers inside `group { ... }` get `87,1` automatically, and spawn-targeted groups also get spawn-triggered `62,1` plus `87,1`, so state machines can run more than once.
 
-## Play chess
+### Colours
+
+Every object builder (`block`, `tile`, `text`, `spike`, `obj`, `saw`, pads, orbs, portals, coins) accepts `color:` / `colour:` and `detail:` as either a channel number or a colour value.
+
+Colour values:
+
+- Hex: `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`
+- Named: `red`, `green`, `blue`, `yellow`, `orange`, `purple`, `pink`, `cyan`, `white`, `black`, `gray` / `grey`, `brown`, `gold`, `lime`, `navy`, `teal`
+
+The compiler allocates one free colour channel per unique colour (skipping channels already defined in the level header, within GD channels 1..999), writes that channel into the level colour string (`kS38`), and sets the object's colour ID. The same colour reused later keeps the same channel. `#RRGGBBAA` / `#RGBA` alpha becomes the channel opacity. Geometry Dash has no per-object opacity modifier, so use alpha hex instead of `opacity:` on an object.
+
+```
+level "Sunset" {
+    bg: navy;
+    ground: #1A120C;
+    colour1: #F0D9B5;
+    blend2: true;
+}
+let SKY = #4AA8FF;
+tile(0, 0, color: SKY, detail: gold, blending: true);
+spike(2, 0, colour: #FF2BD680);
+block(3, 0, color: 1);
+colour_trigger(at: 4, channel: bg, colour: orange);
+pulse(at: 5, target: bg, color: lime);
+```
+
+- `color: 1` still means colour channel 1.
+- `blending: true` or `glow: true` sets the GD channel blending flag so the colour glows.
+- `color_trigger` / `colour_trigger` and `pulse` accept hex and named colours.
+- Bad colours such as `#12` or `#GGHHII` are compile errors with line and column.
+
+### Play chess
 
 1. Place `examples/chess.GDC` with **Replace Level**, then tap **Save** in the editor.
 2. Play the level in Platformer mode.
@@ -176,3 +211,7 @@ item_compare(at: 0, a: cursor, b: turn, cmp: eq, true: yes, false: no);
 The example uses a cream/brown `tile` board, lettered pieces, a cursor, and a `YOUR TURN` / `BOT TURN` / `CHECKMATE` HUD. It stays under 8,000 objects so Geometry Dash 2.2091 on Android can load it.
 
 `examples/chess_simple.GDC` is a smaller free-move board: pieces can go anywhere, captures hide a piece, and JUMP cycles SELECT / MOVE X / MOVE Y / CAPTURE. Restart the level to reset the board.
+
+`examples/chess_colour.GDC` is the full legal-move engine from `examples/chess_engine_100k.GDC`, recoloured with direct hex values (`#F0D9B5` light squares, `#B58863` dark squares, and the rest of the chess palette). LEFT / RIGHT move the cursor over all 64 squares. JUMP selects a white piece, then JUMP plays the move. The bot replies as Black.
+
+`examples/decorated_level.GDC` is a classic neon night city: coloured blocks and tiles, glow/blending, colour triggers, pulses, and a playable spike/jump path to the finish.

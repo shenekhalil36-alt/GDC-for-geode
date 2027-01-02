@@ -225,6 +225,14 @@ int parseIntPrefix(std::string const& text, int fallback) {
     return static_cast<int>(value);
 }
 
+float parseFloatPrefix(std::string const& text, float fallback) {
+    if (text.empty()) return fallback;
+    char* end = nullptr;
+    float value = std::strtof(text.c_str(), &end);
+    if (end == text.c_str()) return fallback;
+    return value;
+}
+
 // Header is comma-separated key,value pairs from gdc::compile (kA22, kA4, kS38, ...).
 struct HeaderSettings {
     bool platformer = false;
@@ -954,7 +962,7 @@ protected:
 
     // Builds the popup contents (Geode v6 Popup has no setup() hook, so create() calls this after init).
     bool setup() {
-        this->setTitle("GD Code+ v1.4.2");
+        this->setTitle("GD Code+ v1.5.0");
         if (!m_buttonMenu || !m_mainLayer) return false;
 
         // m_buttonMenu covers the whole popup; anchor it bottom-left so positions
@@ -1584,7 +1592,7 @@ void applyColorChannels(GJEffectManager* effectManager, std::string const& color
         int channelId = -1;
         int r = 255, g = 255, b = 255;
         float fromOpacity = 1.f;
-        bool blending = true;
+        bool blending = false;
         size_t i = 0;
         while (i < entry.size()) {
             auto sep = entry.find('_', i);
@@ -1596,8 +1604,8 @@ void applyColorChannels(GJEffectManager* effectManager, std::string const& color
             else if (key == 2) g = parseIntPrefix(value, 255);
             else if (key == 3) b = parseIntPrefix(value, 255);
             else if (key == 6) channelId = parseIntPrefix(value, -1);
-            else if (key == 7) fromOpacity = static_cast<float>(parseIntPrefix(value, 1));
-            else if (key == 8) blending = parseIntPrefix(value, 1) != 0;
+            else if (key == 5) blending = parseIntPrefix(value, 0) != 0;
+            else if (key == 7) fromOpacity = parseFloatPrefix(value, 1.f);
             if (next == std::string::npos) break;
             i = next + 1;
         }
